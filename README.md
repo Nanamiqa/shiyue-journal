@@ -27,3 +27,11 @@ npm run dev
 ```bash
 npm run build
 ```
+
+GitHub Pages 静态构建：
+
+```bash
+npm run build:pages
+```
+
+在线地址：[https://nanamiqa.github.io/shiyue-journal/](https://nanamiqa.github.io/shiyue-journal/)
