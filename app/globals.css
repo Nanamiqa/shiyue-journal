@@ -2399,8 +2399,8 @@ select:focus-visible {
   --terracotta-dark: #934737;
   --sage: #758672;
   --serif: "Noto Serif SC Variable", "Songti SC", "STSong", serif;
-  --sans: "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --hand: "LXGW WenKai", "Kaiti SC", cursive;
+  --sans: "PingFang SC", "Microsoft YaHei", sans-serif;
+  --hand: "Kaiti SC", "KaiTi", cursive;
 }
 
 body {

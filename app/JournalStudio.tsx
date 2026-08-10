@@ -169,9 +169,9 @@ const PAGE_TEMPLATES: Array<{ id: TemplateId; name: string; note: string; paper:
   { id: "collage", name: "自由拼贴", note: "多图 · 留白", paper: "blush-grid", accent: "#a56f6f" },
 ];
 const FEATURED_FONTS = [
-  { label: "霞鹜文楷", family: "'LXGW WenKai', 'Kaiti SC', serif", mood: "自然书写", sample: "把今天慢慢收好" },
-  { label: "马善政毛笔体", family: "'Ma Shan Zheng', 'Kaiti SC', cursive", mood: "温柔标题", sample: "今日小记" },
-  { label: "龙藏体", family: "'Long Cang', 'Kaiti SC', cursive", mood: "随性手写", sample: "风吹来好天气" },
+  { label: "拾页宋体", family: "'Noto Serif SC Variable', 'Songti SC', serif", mood: "文艺标题", sample: "把今天慢慢收好", license: "OFL" },
+  { label: "系统黑体", family: "'PingFang SC', 'Microsoft YaHei', sans-serif", mood: "清爽正文", sample: "今日小记", license: "系统" },
+  { label: "系统楷体", family: "'Kaiti SC', 'KaiTi', cursive", mood: "自然手写", sample: "风吹来好天气", license: "系统" },
 ];
 
 const BOOK_COLORS = ["#73836f", "#b66f5c", "#708998", "#9a7c69", "#8d7893", "#b18b4f"];
@@ -2454,7 +2454,7 @@ export default function JournalStudio() {
                       onClick={() => void applyFont(font.family)}
                     >
                       <span style={{ fontFamily: font.family }}>{font.sample}</span>
-                      <small><b>{font.label}</b>{font.mood}<i>OFL</i></small>
+                      <small><b>{font.label}</b>{font.mood}<i>{font.license}</i></small>
                     </button>
                   ))}
                 </div>
@@ -2480,7 +2480,7 @@ export default function JournalStudio() {
                   <label><input type="number" min="8" max="120" value={selectedFontSize} onChange={(event) => applyFontSize(Math.max(8, Math.min(120, Number(event.target.value) || 8)))} aria-label="精确字号" /><span>px</span></label>
                 </div>
                 <button type="button" className="wide-quiet-button" onClick={() => fontInputRef.current?.click()}>＋ 导入本机字体</button>
-                <p className="panel-help">推荐字体均为 OFL 1.1 开放许可并随项目本地加载；仍支持导入 TTF、OTF、WOFF、WOFF2。</p>
+                <p className="panel-help">品牌宋体按 OFL 1.1 随项目加载；仍支持导入 TTF、OTF、WOFF、WOFF2。</p>
               </section>
               <section className="panel-section">
                 <div className="section-title"><span>纸张库</span><small>纹理会进入导出图片</small></div>
