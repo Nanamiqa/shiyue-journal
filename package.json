@@ -18,10 +18,11 @@
     "@fontsource/long-cang": "^5.3.0",
     "@fontsource/lxgw-wenkai": "^5.3.0",
     "@fontsource/ma-shan-zheng": "^5.3.0",
+    "@fontsource-variable/noto-sans-sc": "^5.3.0",
+    "@fontsource-variable/noto-serif-sc": "^5.3.0",
     "@huggingface/transformers": "^4.2.0",
     "drizzle-orm": "0.45.2",
     "fabric": "^7.4.0",
-    "lxgw-wenkai-webfont": "^1.7.0",
     "next": "16.2.6",
     "react": "19.2.6",
     "react-dom": "19.2.6"

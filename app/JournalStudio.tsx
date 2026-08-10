@@ -2,7 +2,6 @@
 
 import {
   ChangeEvent,
-  DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
@@ -12,9 +11,9 @@ import {
 import {
   Canvas,
   Circle,
-  Ellipse,
   FabricImage,
   FabricObject,
+  Gradient,
   Group,
   Line,
   Pattern,
@@ -37,10 +36,6 @@ const WORKSPACE_KEY = "main";
 const BACKGROUND_MODEL = "isnet-general";
 
 type CanvasJSON = Record<string, unknown>;
-type PanelTab = "stickers" | "templates" | "style";
-type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage";
-type StickerId = "flower" | "cherry" | "leaf" | "sun" | "cloud" | "coffee" | "ribbon" | "cat" | "lemon" | "stamp" | "ticket" | "candle";
-type PaperId = "cotton" | "oat" | "blush" | "sage" | "mist" | "ledger";
 
 type JournalPage = {
   id: string;
@@ -97,17 +92,17 @@ type JournalBackup = {
 };
 
 type JournalObject = FabricObject & {
-  journalKind?: "text" | "photo" | "sticker" | "tape" | "decor" | "paper";
-  journalId?: string;
+  journalKind?: "text" | "photo" | "sticker" | "tape" | "decor";
   journalLocked?: boolean;
-  journalCropMode?: "original" | "square";
+  journalCropMode?: boolean;
   journalOriginalWidth?: number;
   journalOriginalHeight?: number;
 };
 
+type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage";
+
 const CUSTOM_PROPS = [
   "journalKind",
-  "journalId",
   "journalLocked",
   "journalCropMode",
   "journalOriginalWidth",
@@ -116,26 +111,23 @@ const CUSTOM_PROPS = [
 
 const INITIAL_PAGES: JournalPage[] = [
   {
-    id: "editorial-sunday",
-    title: "周日，慢慢收好",
-    date: "8月10日 · 周一",
-    accent: "#c86c54",
+    id: "sunday",
+    title: "周日慢慢走",
+    date: "8月2日 · 周日",
+    accent: "#d87055",
     sample: true,
-    template: "slow",
   },
   {
     id: "summer-list",
     title: "夏日小清单",
-    date: "8月7日 · 周五",
-    accent: "#879a82",
-    template: "week",
+    date: "7月29日 · 周三",
+    accent: "#7c9b83",
   },
   {
     id: "coffee",
     title: "街角咖啡店",
-    date: "8月3日 · 周一",
-    accent: "#a77b61",
-    template: "cafe",
+    date: "7月25日 · 周六",
+    accent: "#b78668",
   },
 ];
 
@@ -168,6 +160,14 @@ const TAPE_STYLES = [
   { id: "sunny", label: "GOOD DAY", color: "#e4bd62", accent: "#f8ebbc", angle: -5 },
   { id: "ink", label: "NO. 08", color: "#b7a48e", accent: "#eee4d7", angle: 3 },
 ] as const;
+const PAGE_TEMPLATES: Array<{ id: TemplateId; name: string; note: string; paper: string; accent: string }> = [
+  { id: "slow", name: "慢慢周日", note: "照片 · 小事清单", paper: "cotton", accent: "#bd654f" },
+  { id: "travel", name: "沿途收集", note: "路线 · 票根", paper: "mist-grid", accent: "#6f8d97" },
+  { id: "cafe", name: "咖啡手记", note: "菜单 · 气味", paper: "oat-ruled", accent: "#9c765f" },
+  { id: "reading", name: "阅读摘记", note: "书摘 · 感想", paper: "butter-linen", accent: "#8a6c55" },
+  { id: "week", name: "一周碎片", note: "七日小格", paper: "sage-dot", accent: "#758a73" },
+  { id: "collage", name: "自由拼贴", note: "多图 · 留白", paper: "blush-grid", accent: "#a56f6f" },
+];
 const FEATURED_FONTS = [
   { label: "霞鹜文楷", family: "'LXGW WenKai', 'Kaiti SC', serif", mood: "自然书写", sample: "把今天慢慢收好" },
   { label: "马善政毛笔体", family: "'Ma Shan Zheng', 'Kaiti SC', cursive", mood: "温柔标题", sample: "今日小记" },
@@ -256,7 +256,7 @@ async function writeWorkspace(record: WorkspaceRecord): Promise<void> {
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put({ ...record, version: WORKSPACE_VERSION }, WORKSPACE_KEY);
+    tx.objectStore(STORE_NAME).put(record, WORKSPACE_KEY);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -297,11 +297,10 @@ async function installFont(font: SavedFont) {
 function decorateObject<T extends FabricObject>(object: T, kind: JournalObject["journalKind"]): T {
   const target = object as T & JournalObject;
   target.journalKind = kind;
-  target.journalId = id;
   target.set({
-    borderColor: "#b95d49",
-    cornerColor: "#fffaf2",
-    cornerStrokeColor: "#b95d49",
+    borderColor: "#c96750",
+    cornerColor: "#fffaf1",
+    cornerStrokeColor: "#c96750",
     cornerStyle: "circle",
     cornerSize: 12,
     touchCornerSize: 26,
@@ -321,19 +320,35 @@ function normalizeAngle(angle: number) {
 
 function enableRotationControls(canvas: Canvas) {
   canvas.getObjects().forEach((object) => {
-    object.set({ hasControls: true, lockRotation: false, touchCornerSize: 26 });
+    const target = object as JournalObject;
+    const locked = Boolean(target.journalLocked);
+    object.set({
+      hasControls: !locked,
+      lockMovementX: locked,
+      lockMovementY: locked,
+      lockScalingX: locked,
+      lockScalingY: locked,
+      lockRotation: locked,
+      touchCornerSize: 26,
+    });
     object.setControlsVisibility({ mtr: true });
   });
 }
 
 function makeTape(left: number, top: number, angle = -7, color = "#e2b761") {
   return decorateObject(
-    new Textbox(text, {
-      fontFamily: "'Noto Serif SC Variable', 'Songti SC', serif",
-      fill: "#41342e",
-      ...options,
+    new Rect({
+      left,
+      top,
+      width: 132,
+      height: 32,
+      angle,
+      fill: color,
+      opacity: 0.58,
+      rx: 2,
+      ry: 2,
     }),
-    "text",
+    "tape",
   );
 }
 
@@ -418,7 +433,7 @@ function paperIdFromPage(page: JournalPage) {
 
 function serializeCanvas(canvas: Canvas, paperStyleId: string) {
   return {
-    ...(canvas.toObject(["journalKind"]) as CanvasJSON),
+    ...(canvas.toObject(CUSTOM_PROPS) as CanvasJSON),
     journalPaperId: paperStyleId,
   } as CanvasJSON;
 }
@@ -532,201 +547,103 @@ function createBlankPage(canvas: Canvas, date: string, paperStyleId = PAPER_STYL
 function createSamplePage(canvas: Canvas, paperStyleId = PAPER_STYLES[0].id) {
   applyPaperStyle(canvas, paperStyleId);
 
-  if (id === "flower") {
-    parts = Array.from({ length: 6 }, (_, index) => {
-      const angle = (Math.PI * 2 * index) / 6;
-      return new Ellipse({
-        left: 34 + Math.cos(angle) * 22,
-        top: 34 + Math.sin(angle) * 22,
-        rx: 11,
-        ry: 17,
-        originX: "center",
-        originY: "center",
-        angle: (index * 60) + 15,
-        fill: "#e7ab57",
-        stroke: "#bd7b38",
-        strokeWidth: 1,
-      });
-    });
-    parts.push(new Circle({ left: 24, top: 24, radius: 10, fill: "#76543e" }));
-  }
-  if (id === "cherry") {
-    parts = [
-      new Line([34, 12, 23, 45], { stroke: "#607860", strokeWidth: 3 }),
-      new Line([34, 12, 48, 47], { stroke: "#607860", strokeWidth: 3 }),
-      new Ellipse({ left: 33, top: 5, rx: 13, ry: 7, angle: -22, fill: "#7f9978" }),
-      new Circle({ left: 8, top: 38, radius: 15, fill: "#b95747", stroke: "#8f4036", strokeWidth: 2 }),
-      new Circle({ left: 36, top: 40, radius: 15, fill: "#c86653", stroke: "#8f4036", strokeWidth: 2 }),
-    ];
-  }
-  if (id === "leaf") {
-    parts = [new Line([35, 5, 35, 72], { stroke: "#506b55", strokeWidth: 3 })];
-    for (let index = 0; index < 5; index += 1) {
-      parts.push(new Ellipse({ left: 10, top: 10 + index * 12, rx: 15, ry: 7, angle: -24, fill: index % 2 ? "#8ba084" : "#718c72" }));
-      parts.push(new Ellipse({ left: 35, top: 15 + index * 11, rx: 15, ry: 7, angle: 24, fill: index % 2 ? "#718c72" : "#9aab8c" }));
-    }
-  }
-  if (id === "sun") {
-    parts = [new Circle({ left: 18, top: 18, radius: 22, fill: "#e7b35d", stroke: "#c28e3e", strokeWidth: 2 })];
-    for (let index = 0; index < 12; index += 1) {
-      const angle = (Math.PI * 2 * index) / 12;
-      parts.push(new Line([40 + Math.cos(angle) * 30, 40 + Math.sin(angle) * 30, 40 + Math.cos(angle) * 38, 40 + Math.sin(angle) * 38], { stroke: "#c28e3e", strokeWidth: 2 }));
-    }
-  }
-  if (id === "cloud") {
-    parts = [
-      new Rect({ left: 10, top: 32, width: 61, height: 27, rx: 14, ry: 14, fill: "#dce7e8", stroke: "#78949c", strokeWidth: 2 }),
-      new Circle({ left: 19, top: 20, radius: 17, fill: "#dce7e8", stroke: "#78949c", strokeWidth: 2 }),
-      new Circle({ left: 38, top: 13, radius: 22, fill: "#dce7e8", stroke: "#78949c", strokeWidth: 2 }),
-      new Line([25, 64, 20, 75], { stroke: "#78949c", strokeWidth: 2 }),
-      new Line([46, 64, 41, 75], { stroke: "#78949c", strokeWidth: 2 }),
-      new Line([65, 64, 60, 75], { stroke: "#78949c", strokeWidth: 2 }),
-    ];
-  }
-  if (id === "coffee") {
-    parts = [
-      new Ellipse({ left: 11, top: 18, rx: 26, ry: 10, fill: "#f4eadc", stroke: ink, strokeWidth: 2 }),
-      new Rect({ left: 11, top: 28, width: 52, height: 34, rx: 6, ry: 6, fill: "#f4eadc", stroke: ink, strokeWidth: 2 }),
-      new Ellipse({ left: 18, top: 22, rx: 19, ry: 6, fill: "#745240" }),
-      new Circle({ left: 55, top: 32, radius: 14, fill: "transparent", stroke: ink, strokeWidth: 3 }),
-      new Line([27, 7, 24, 17], { stroke: "#a99383", strokeWidth: 2 }),
-      new Line([43, 4, 40, 15], { stroke: "#a99383", strokeWidth: 2 }),
-    ];
-  }
-  if (id === "ribbon") {
-    parts = [
-      new Polygon([{ x: 0, y: 18 }, { x: 25, y: 22 }, { x: 18, y: 52 }, { x: 40, y: 40 }, { x: 58, y: 55 }, { x: 54, y: 22 }, { x: 80, y: 17 }, { x: 64, y: 3 }, { x: 40, y: 15 }, { x: 15, y: 2 }], { fill: "#bd6c6d", stroke: "#8d4c52", strokeWidth: 2 }),
-      new Circle({ left: 29, top: 13, radius: 11, fill: "#d6908e", stroke: "#8d4c52", strokeWidth: 2 }),
-    ];
-  }
-  if (id === "cat") {
-    parts = [
-      new Circle({ left: 12, top: 18, radius: 28, fill: "#d8b78e", stroke: ink, strokeWidth: 2 }),
-      new Triangle({ left: 10, top: 2, width: 24, height: 28, angle: -8, fill: "#d8b78e", stroke: ink, strokeWidth: 2 }),
-      new Triangle({ left: 46, top: 4, width: 24, height: 28, angle: 8, fill: "#d8b78e", stroke: ink, strokeWidth: 2 }),
-      new Circle({ left: 27, top: 41, radius: 2.5, fill: ink }),
-      new Circle({ left: 49, top: 41, radius: 2.5, fill: ink }),
-      new Triangle({ left: 37, top: 49, width: 8, height: 7, angle: 180, fill: "#a35e5b" }),
-      new Line([9, 51, 29, 53], { stroke: ink, strokeWidth: 1 }),
-      new Line([50, 53, 73, 50], { stroke: ink, strokeWidth: 1 }),
-    ];
-  }
-  if (id === "lemon") {
-    parts = [
-      new Ellipse({ left: 12, top: 20, rx: 30, ry: 22, angle: -16, fill: "#e3b94e", stroke: "#ae7f2e", strokeWidth: 2 }),
-      new Ellipse({ left: 45, top: 5, rx: 16, ry: 8, angle: -28, fill: "#789071", stroke: "#526b54", strokeWidth: 2 }),
-      new Line([22, 42, 56, 28], { stroke: "rgba(255,247,206,.7)", strokeWidth: 2 }),
-    ];
-  }
-  if (id === "stamp") {
-    parts = [
-      new Rect({ left: 0, top: 0, width: 72, height: 84, rx: 4, ry: 4, fill: cream, stroke: "#9a745f", strokeWidth: 2, strokeDashArray: [4, 3] }),
-      new Rect({ left: 10, top: 10, width: 52, height: 49, fill: "#8b9b7d" }),
-      new Line([19, 51, 51, 20], { stroke: "#f4ead7", strokeWidth: 2 }),
-      new Textbox("03", { left: 18, top: 62, width: 36, textAlign: "center", fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 12, fill: ink, charSpacing: 120 }),
-    ];
-  }
-  if (id === "ticket") {
-    parts = [
-      new Rect({ left: 0, top: 0, width: 112, height: 55, rx: 5, ry: 5, fill: "#e9d6b5", stroke: "#a97d4e", strokeWidth: 2, strokeDashArray: [6, 3] }),
-      new Line([73, 4, 73, 51], { stroke: "#b98e61", strokeWidth: 1, strokeDashArray: [3, 3] }),
-      new Textbox("RIDE", { left: 12, top: 14, width: 50, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 15, fontWeight: 700, fill: "#725239", charSpacing: 120 }),
-      new Textbox("08·10", { left: 79, top: 17, width: 28, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 8, fill: "#725239", textAlign: "center" }),
-    ];
-  }
-  if (id === "candle") {
-    parts = [
-      new Rect({ left: 23, top: 30, width: 34, height: 48, rx: 5, ry: 5, fill: "#ead8bd", stroke: "#a98566", strokeWidth: 2 }),
-      new Ellipse({ left: 23, top: 23, rx: 17, ry: 7, fill: "#f3e6cf", stroke: "#a98566", strokeWidth: 2 }),
-      new Line([40, 18, 40, 30], { stroke: ink, strokeWidth: 2 }),
-      new Ellipse({ left: 32, top: 0, rx: 8, ry: 14, fill: "#dda34d", stroke: "#b77434", strokeWidth: 1 }),
-    ];
-  }
-
-  const group = new Group(parts, { left, top, shadow: stickerShadow() });
-  return decorateObject(group, "sticker", id);
-}
-
-function makeTape(left: number, top: number, angle = -7, color = "#dba47c", label = "SLOW DAYS") {
-  const tape = new Group(
-    [
-      new Rect({ left: 0, top: 0, width: 145, height: 33, fill: color, opacity: 0.66, rx: 2, ry: 2 }),
-      new Line([9, 8, 134, 8], { stroke: "rgba(255,255,255,.34)", strokeWidth: 1, strokeDashArray: [2, 5] }),
-      new Textbox(label, { left: 15, top: 12, width: 115, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 8, fontWeight: 650, fill: "rgba(69,48,39,.66)", charSpacing: 165, textAlign: "center" }),
-    ],
-    { left, top, angle },
+  const title = decorateObject(
+    new Textbox("把日子\n慢慢收好", {
+      left: 350,
+      top: 128,
+      width: 220,
+      fontFamily: "Georgia, 'Songti SC', serif",
+      fontSize: 44,
+      lineHeight: 1.18,
+      fontWeight: 500,
+      fill: "#4d392f",
+      charSpacing: 35,
+    }),
+    "text",
   );
-  return decorateObject(tape, "tape", label);
-}
 
-function seeded(index: number) {
-  const value = Math.sin(index * 999 + 17) * 43758.5453;
-  return value - Math.floor(value);
-}
+  const subtitle = decorateObject(
+    new Textbox("SUNDAY, SLOWLY", {
+      left: 354,
+      top: 252,
+      width: 170,
+      fontFamily: "Arial, sans-serif",
+      fontSize: 10,
+      fontWeight: 700,
+      fill: "#ba674f",
+      charSpacing: 220,
+    }),
+    "text",
+  );
 
-function createPaperDataUrl(paper: (typeof PAPERS)[number]) {
-  const element = document.createElement("canvas");
-  element.width = PAGE_WIDTH;
-  element.height = PAGE_HEIGHT;
-  const context = element.getContext("2d");
-  if (!context) return "";
-  context.fillStyle = paper.color;
-  context.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  const photoFrame = new Rect({
+    left: 0,
+    top: 0,
+    width: 254,
+    height: 278,
+    fill: "#fffdf8",
+    stroke: "#e4d8ca",
+    strokeWidth: 1,
+    shadow: new Shadow({ color: "rgba(71, 47, 34, .17)", blur: 18, offsetX: 0, offsetY: 8 }),
+  });
+  const photoSky = new Rect({
+    left: 14,
+    top: 14,
+    width: 226,
+    height: 210,
+    fill: new Gradient({
+      type: "linear",
+      coords: { x1: 0, y1: 0, x2: 0, y2: 210 },
+      colorStops: [
+        { offset: 0, color: "#c9d8d2" },
+        { offset: 0.58, color: "#e8c69f" },
+        { offset: 1, color: "#ae8063" },
+      ],
+    }),
+  });
+  const photoSun = new Circle({ left: 166, top: 43, radius: 24, fill: "rgba(255,239,190,.82)" });
+  const hillBack = new Triangle({ left: 54, top: 92, width: 180, height: 134, fill: "#8b9d80", angle: 4 });
+  const hillFront = new Triangle({ left: 2, top: 119, width: 195, height: 107, fill: "#5f7865", angle: -5 });
+  const caption = new Textbox("the light was soft today", {
+    left: 22,
+    top: 239,
+    width: 212,
+    textAlign: "center",
+    fontFamily: "Georgia, serif",
+    fontStyle: "italic",
+    fontSize: 13,
+    fill: "#6c5a4f",
+  });
+  const photo = decorateObject(
+    new Group([photoFrame, photoSky, photoSun, hillBack, hillFront, caption], {
+      left: 62,
+      top: 112,
+      angle: -4,
+    }),
+    "photo",
+  );
 
-  if (paper.id === "ledger") {
-    context.strokeStyle = "rgba(112, 96, 76, .075)";
-    context.lineWidth = 1;
-    for (let x = 24; x < PAGE_WIDTH; x += 24) {
-      context.beginPath(); context.moveTo(x, 0); context.lineTo(x, PAGE_HEIGHT); context.stroke();
-    }
-    for (let y = 24; y < PAGE_HEIGHT; y += 24) {
-      context.beginPath(); context.moveTo(0, y); context.lineTo(PAGE_WIDTH, y); context.stroke();
-    }
-  }
-
-  for (let index = 0; index < 920; index += 1) {
-    const x = seeded(index * 3) * PAGE_WIDTH;
-    const y = seeded(index * 3 + 1) * PAGE_HEIGHT;
-    const length = 2 + seeded(index * 3 + 2) * (paper.id === "cotton" ? 14 : 5);
-    context.strokeStyle = index % 3 === 0 ? "rgba(92, 72, 52, .045)" : "rgba(255,255,255,.13)";
-    context.lineWidth = seeded(index + 10) > .75 ? .7 : .35;
-    context.beginPath();
-    context.moveTo(x, y);
-    context.lineTo(x + length, y + (seeded(index + 20) - .5) * 2);
-    context.stroke();
-  }
-  return element.toDataURL("image/jpeg", .8);
-}
-
-async function applyPaper(canvas: Canvas, paperId: PaperId) {
-  const paper = PAPERS.find((item) => item.id === paperId) ?? PAPERS[0];
-  const old = canvas.getObjects().filter((object) => (object as JournalObject).journalKind === "paper");
-  if (old.length) canvas.remove(...old);
-  canvas.backgroundColor = paper.color;
-  const dataUrl = createPaperDataUrl(paper);
-  if (!dataUrl) return;
-  const texture = await FabricImage.fromURL(dataUrl);
-  const target = texture as FabricImage & JournalObject;
-  target.journalKind = "paper";
-  target.journalId = paper.id;
-  target.set({ left: 0, top: 0, width: PAGE_WIDTH, height: PAGE_HEIGHT, selectable: false, evented: false, hoverCursor: "default" });
-  canvas.add(target);
-  canvas.sendObjectToBack(target);
-}
-
-function makeNote(left: number, top: number, width: number, height: number, title: string, body: string, color = "#eee1c6", angle = 0) {
-  return decorateObject(
+  const tape = makeTape(122, 90, 4, "#d6a85e");
+  const datePill = decorateObject(
     new Group(
       [
-        new Rect({ left: 0, top: 0, width, height, rx: 3, ry: 3, fill: color, shadow: new Shadow({ color: "rgba(64,42,29,.12)", blur: 11, offsetY: 6 }) }),
-        new Textbox(title, { left: 24, top: 22, width: width - 48, fontFamily: "'Noto Serif SC Variable', serif", fontSize: 18, fontWeight: 650, fill: "#463730" }),
-        new Textbox(body, { left: 24, top: 59, width: width - 48, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 13, lineHeight: 1.75, fill: "#645249" }),
+        new Rect({ left: 0, top: 0, width: 126, height: 42, rx: 21, ry: 21, fill: "#d66f56" }),
+        new Textbox("02  /  08  /  26", {
+          left: 16,
+          top: 14,
+          width: 96,
+          fontFamily: "Arial, sans-serif",
+          fontSize: 11,
+          fontWeight: 700,
+          fill: "#fffaf1",
+          charSpacing: 40,
+          textAlign: "center",
+        }),
       ],
-      { left, top, angle },
+      { left: 424, top: 48, angle: 2 },
     ),
     "decor",
   );
-}
 
   const notePaper = decorateObject(new Rect({
     left: 76,
@@ -760,54 +677,179 @@ function makeNote(left: number, top: number, width: number, height: number, titl
     angle: 1.2,
   }), "text");
 
-async function buildTemplate(canvas: Canvas, templateId: TemplateId, date: string) {
+  const flowerParts: FabricObject[] = [];
+  for (let index = 0; index < 6; index += 1) {
+    const angle = (Math.PI * 2 * index) / 6;
+    flowerParts.push(
+      new Circle({
+        left: 19 + Math.cos(angle) * 18,
+        top: 19 + Math.sin(angle) * 18,
+        radius: 10,
+        originX: "center",
+        originY: "center",
+        fill: "#f1b33c",
+      }),
+    );
+  }
+  flowerParts.push(new Circle({ left: 11, top: 11, radius: 8, fill: "#8c603e" }));
+  const flower = decorateObject(new Group(flowerParts, { left: 510, top: 430, angle: 12 }), "sticker");
+
+  const coffee = decorateObject(
+    new Textbox("☕", { left: 416, top: 364, width: 100, fontSize: 72, angle: 7 }),
+    "sticker",
+  );
+  const tinyNote = decorateObject(
+    new Textbox("留一点空白，\n给明天的好天气。", {
+      left: 388,
+      top: 449,
+      width: 146,
+      fontFamily: "Georgia, 'Songti SC', serif",
+      fontStyle: "italic",
+      fontSize: 14,
+      lineHeight: 1.6,
+      fill: "#7c6658",
+      angle: -2,
+    }),
+    "text",
+  );
+
+  canvas.add(photo, tape, title, subtitle, datePill, coffee, tinyNote, notePaper, noteTitle, notes, flower);
+  canvas.requestRenderAll();
+}
+
+function templateText(text: string, options: ConstructorParameters<typeof Textbox>[1] = {}) {
+  return decorateObject(new Textbox(text, {
+    fontFamily: "'Noto Serif SC Variable', 'Songti SC', serif",
+    fill: "#49382f",
+    ...options,
+  }), "text");
+}
+
+async function templatePhoto() {
+  try {
+    const image = await FabricImage.fromURL("./sample-still-life.jpg");
+    const width = image.width || 1;
+    const height = image.height || 1;
+    const scale = Math.min(244 / width, 320 / height);
+    image.set({
+      left: 58,
+      top: 124,
+      scaleX: scale,
+      scaleY: scale,
+      angle: -3,
+      stroke: "#fffdf8",
+      strokeWidth: 16 / scale,
+      shadow: new Shadow({ color: "rgba(66,43,30,.2)", blur: 18, offsetY: 9 }),
+    });
+    return decorateObject(image, "photo");
+  } catch {
+    return decorateObject(new Group([
+      new Rect({ left: 0, top: 0, width: 238, height: 310, fill: "#d9c8b6" }),
+      new Textbox("把照片放在这里", { left: 24, top: 138, width: 190, textAlign: "center", fontFamily: "'LXGW WenKai', serif", fontSize: 18, fill: "#735f51" }),
+    ], { left: 58, top: 124, angle: -3 }), "photo");
+  }
+}
+
+async function buildPageTemplate(canvas: Canvas, templateId: TemplateId, date: string) {
+  const template = PAGE_TEMPLATES.find((item) => item.id === templateId) ?? PAGE_TEMPLATES[0];
   canvas.clear();
-  const paperByTemplate: Record<TemplateId, PaperId> = { slow: "cotton", travel: "mist", cafe: "oat", reading: "blush", week: "ledger", collage: "sage" };
-  await applyPaper(canvas, paperByTemplate[templateId]);
+  applyPaperStyle(canvas, template.paper);
 
   if (templateId === "slow") {
-    const photo = await makeSamplePhoto("./sample-still-life.jpg", 56, 112, 250, 272, -3.2);
-    const title = makeTextbox("把日子\n慢慢收好", { left: 350, top: 120, width: 220, fontSize: 42, lineHeight: 1.2, fontWeight: 560, charSpacing: 35 });
-    const subtitle = makeTextbox("SUNDAY, SLOWLY", { left: 354, top: 247, width: 185, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 720, fill: "#b95d49", charSpacing: 250 });
-    const datePill = decorateObject(new Group([
-      new Rect({ left: 0, top: 0, width: 132, height: 39, rx: 20, ry: 20, fill: "#bd654f" }),
-      new Textbox("10  /  08  /  26", { left: 16, top: 13, width: 100, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#fffaf1", charSpacing: 75, textAlign: "center" }),
-    ], { left: 422, top: 54, angle: 1.5 }), "decor");
-    const note = makeNote(76, 524, 474, 190, "今天的小事", "01  走了一条从没走过的小路\n02  买到刚出炉的肉桂卷\n03  傍晚的风里已经有秋天了", "#efe3c9", 1);
-    const tiny = makeTextbox("留一点空白，\n给明天的好天气。", { left: 386, top: 430, width: 158, fontFamily: "'LXGW WenKai', cursive", fontSize: 15, lineHeight: 1.65, fill: "#756156", angle: -2 });
-    canvas.add(photo, makeTape(118, 91, 4, "#d6aa69", "AFTERNOON"), title, subtitle, datePill, createSticker("flower", 509, 409), tiny, note);
+    const photo = await templatePhoto();
+    canvas.add(
+      photo,
+      makeStyledTape("sunny", 105, 101),
+      templateText("把日子\n慢慢收好", { left: 348, top: 116, width: 220, fontSize: 42, lineHeight: 1.2, fontWeight: 600, charSpacing: 35 }),
+      templateText("SUNDAY, SLOWLY", { left: 352, top: 250, width: 190, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#b95d49", charSpacing: 220 }),
+      makePaperSticker("memo").set({ left: 78, top: 532, angle: 1, scaleX: 2.05, scaleY: 1.35 }),
+      templateText("今天的小事\n01  遇见一束很好的光\n02  买到刚出炉的面包\n03  傍晚的风已经有秋意", { left: 116, top: 558, width: 360, fontFamily: "'LXGW WenKai', serif", fontSize: 17, lineHeight: 1.75, fill: "#665247", angle: 1 }),
+      templateText(date, { left: 398, top: 58, width: 155, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 10, fill: "#a95d4a", charSpacing: 80, textAlign: "right" }),
+    );
   }
 
   if (templateId === "travel") {
     canvas.add(
-      makeTextbox("沿途收集", { left: 52, top: 54, width: 260, fontSize: 42, fontWeight: 560, fill: "#344e5a" }),
-      makeTextbox("TRAVEL NOTES · 2026", { left: 55, top: 111, width: 230, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#6e8893", charSpacing: 180 }),
-      new Line([54, 145, 566, 145], { stroke: "#9eb2b8", strokeWidth: 1, strokeDashArray: [2, 7] }),
-      makeNote(54, 190, 302, 236, "今日路线", "车站 → 海边 → 老街\n\n风从窗缝里吹进来，\n地图的折痕刚好停在目的地。", "#edf0ec", -1.2),
-      createSticker("ticket", 390, 184),
-      createSticker("stamp", 459, 280),
-      makeTape(370, 402, 5, "#7f9da8", "WAY TO THE SEA"),
-      makeTextbox("下一站，也许是风知道的地方。", { left: 92, top: 515, width: 430, fontFamily: "'LXGW WenKai', cursive", fontSize: 24, lineHeight: 1.5, fill: "#516976", angle: -1 }),
-      makeNote(124, 626, 370, 104, date, "把票根、路线和一句话留在这里。", "#d9e5e4", 1.5),
+      templateText("沿途收集", { left: 52, top: 54, width: 300, fontSize: 42, fontWeight: 600, fill: "#405b65" }),
+      templateText("TRAVEL NOTES · 2026", { left: 55, top: 111, width: 260, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#6e8893", charSpacing: 180 }),
+      decorateObject(new Line([54, 147, 566, 147], { stroke: "#9eb2b8", strokeWidth: 1, strokeDashArray: [2, 7] }), "decor"),
+      makePaperSticker("index").set({ left: 54, top: 194, angle: -2, scaleX: 1.45, scaleY: 1.45 }),
+      makePaperSticker("ticket").set({ left: 365, top: 205, angle: 5 }),
+      makeStyledTape("sky", 353, 332),
+      templateText("下一站，也许是风知道的地方。", { left: 82, top: 478, width: 458, fontFamily: "'LXGW WenKai', serif", fontSize: 25, lineHeight: 1.5, fill: "#516976", textAlign: "center", angle: -1 }),
+      makePaperSticker("type").set({ left: 194, top: 620, angle: 1, scaleX: 1.15, scaleY: 1.15 }),
     );
   }
 
   if (templateId === "cafe") {
     canvas.add(
-      makeTextbox("街角咖啡店", { left: 50, top: 52, width: 380, fontSize: 38, fontWeight: 560, fill: "#4d392f" }),
-      makeTextbox("COFFEE / NOTE  ·  08.10", { left: 53, top: 108, width: 280, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#9c765f", charSpacing: 180 }),
-      createSticker("coffee", 442, 55),
-      makeNote(54, 176, 512, 188, "今日菜单", "手冲  ·  日晒埃塞俄比亚\n肉桂卷  ·  刚刚出炉\n窗边座位  ·  下午四点的光", "#ead9bf", -1),
-      makeTape(221, 154, -2, "#c48d68", "A CUP OF SLOW"),
-      makeTextbox("气味备忘", { left: 69, top: 420, width: 180, fontSize: 22, fontWeight: 620 }),
-      makeTextbox("柑橘、蜂蜜、烤坚果，\n最后留下一点微苦。", { left: 69, top: 465, width: 270, fontFamily: "'LXGW WenKai', cursive", fontSize: 22, lineHeight: 1.7, fill: "#6d5548" }),
-      createSticker("lemon", 402, 434),
-      makeNote(84, 620, 440, 104, "给今天打分", "光线  9/10     咖啡  8/10     心情  10/10", "#f6eddf", 1.3),
+      templateText("街角咖啡店", { left: 50, top: 54, width: 380, fontSize: 39, fontWeight: 600 }),
+      templateText("COFFEE / NOTE · 08.10", { left: 53, top: 111, width: 290, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#9c765f", charSpacing: 170 }),
+      makePaperSticker("memo").set({ left: 58, top: 184, angle: -2, scaleX: 2.2, scaleY: 1.4 }),
+      templateText("今日菜单\n手冲 · 日晒埃塞俄比亚\n肉桂卷 · 刚刚出炉\n窗边座位 · 下午四点的光", { left: 104, top: 216, width: 390, fontFamily: "'LXGW WenKai', serif", fontSize: 19, lineHeight: 1.65, fill: "#6d5548", angle: -2 }),
+      makeStyledTape("peach", 220, 164),
+      templateText("气味备忘", { left: 70, top: 455, width: 200, fontSize: 23, fontWeight: 600 }),
+      templateText("柑橘、蜂蜜、烤坚果，\n最后留下一点微苦。", { left: 70, top: 500, width: 330, fontFamily: "'LXGW WenKai', serif", fontSize: 22, lineHeight: 1.7, fill: "#6d5548" }),
+      makePaperSticker("stamp").set({ left: 427, top: 470, angle: 8 }),
+      makePaperSticker("type").set({ left: 188, top: 665, angle: -1 }),
     );
   }
 
-  canvas.add(photo, tape, title, subtitle, datePill, coffee, tinyNote, notePaper, noteTitle, notes, flower);
+  if (templateId === "reading") {
+    canvas.add(
+      templateText("读到这里", { left: 54, top: 57, width: 300, fontSize: 42, fontWeight: 600 }),
+      templateText("READING NOTE / 08", { left: 57, top: 114, width: 270, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#8a6c55", charSpacing: 190 }),
+      decorateObject(new Rect({ left: 58, top: 178, width: 504, height: 204, fill: "rgba(255,253,247,.72)", stroke: "#d4c1a7", strokeWidth: 1, shadow: new Shadow({ color: "rgba(70,48,35,.1)", blur: 12, offsetY: 5 }) }), "decor"),
+      templateText("“把读到的句子留下，\n也把当时的自己留下。”", { left: 98, top: 225, width: 420, fontFamily: "'LXGW WenKai', serif", fontSize: 27, lineHeight: 1.65, fill: "#604b3f", textAlign: "center" }),
+      makeStyledTape("leaf", 238, 160),
+      templateText("随手记", { left: 70, top: 442, width: 140, fontSize: 22, fontWeight: 600 }),
+      templateText("这一段让我想到：\n\n________________________________\n________________________________\n________________________________", { left: 72, top: 490, width: 470, fontFamily: "'LXGW WenKai', serif", fontSize: 18, lineHeight: 1.8, fill: "#705d51" }),
+    );
+  }
+
+  if (templateId === "week") {
+    canvas.add(
+      templateText("这一周", { left: 50, top: 52, width: 280, fontSize: 40, fontWeight: 600, fill: "#506a54" }),
+      templateText("SEVEN SMALL MOMENTS", { left: 53, top: 108, width: 300, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 9, fontWeight: 700, fill: "#718675", charSpacing: 175 }),
+    );
+    const dayNames = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    dayNames.forEach((day, index) => {
+      const column = index % 2;
+      const row = Math.floor(index / 2);
+      const width = index === 6 ? 500 : 238;
+      const left = index === 6 ? 60 : 60 + column * 262;
+      const top = 166 + row * 142;
+      canvas.add(
+        decorateObject(new Rect({ left, top, width, height: 112, rx: 3, ry: 3, fill: index % 2 ? "rgba(255,253,247,.62)" : "rgba(220,230,216,.72)", stroke: "rgba(91,115,91,.22)", strokeWidth: 1 }), "decor"),
+        templateText(day, { left: left + 18, top: top + 17, width: 55, fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 10, fontWeight: 700, fill: "#657866", charSpacing: 120 }),
+        templateText("写下一件小事…", { left: left + 18, top: top + 51, width: width - 36, fontFamily: "'LXGW WenKai', serif", fontSize: 16, fill: "#879187" }),
+      );
+    });
+  }
+
+  if (templateId === "collage") {
+    const frames = [
+      { left: 54, top: 132, width: 236, height: 260, angle: -4, color: "#d7c4b1" },
+      { left: 326, top: 90, width: 226, height: 224, angle: 4, color: "#bcc8bb" },
+      { left: 286, top: 390, width: 270, height: 238, angle: -2, color: "#d8b7ad" },
+    ];
+    frames.forEach((frame, index) => canvas.add(decorateObject(new Group([
+      new Rect({ left: 0, top: 0, width: frame.width, height: frame.height, fill: "#fffdf8", shadow: new Shadow({ color: "rgba(70,45,32,.14)", blur: 14, offsetY: 7 }) }),
+      new Rect({ left: 12, top: 12, width: frame.width - 24, height: frame.height - 50, fill: frame.color }),
+      new Textbox(`PHOTO 0${index + 1}`, { left: 20, top: frame.height - 28, width: frame.width - 40, textAlign: "center", fontFamily: "'Noto Sans SC Variable', sans-serif", fontSize: 8, fill: "#7d6a5d", charSpacing: 140 }),
+    ], { left: frame.left, top: frame.top, angle: frame.angle }), "decor")));
+    canvas.add(
+      makeStyledTape("peach", 91, 111),
+      makeStyledTape("leaf", 384, 73),
+      makeStyledTape("sunny", 361, 365),
+      templateText("把喜欢的\n都贴在一起", { left: 68, top: 476, width: 190, fontFamily: "'LXGW WenKai', serif", fontSize: 30, lineHeight: 1.45, fill: "#7a5652", angle: 2 }),
+      makePaperSticker("torn").set({ left: 65, top: 665, angle: -3 }),
+    );
+  }
+
+  canvas.discardActiveObject();
   canvas.requestRenderAll();
+  return template;
 }
 
 function migrateLegacyNoteGroup(canvas: Canvas) {
@@ -868,10 +910,10 @@ function migrateLegacyNoteGroup(canvas: Canvas) {
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const request = new FileReader();
-    request.onload = () => resolve(String(request.result));
-    request.onerror = () => reject(request.error);
-    request.readAsDataURL(file);
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
   });
 }
 
@@ -927,7 +969,7 @@ async function addStickerOutline(dataUrl: string, outline: number) {
 
 function objectLabel(object: JournalObject | null) {
   if (!object) return "未选择元素";
-  const labels = { text: "文字", photo: "照片", sticker: "手绘贴纸", tape: "纸胶带", decor: "装饰组合", paper: "纸张纹理" };
+  const labels = { text: "文字", photo: "照片", sticker: "贴纸", tape: "纸胶带", decor: "装饰组合" };
   return object.journalKind ? labels[object.journalKind] : "画布元素";
 }
 
@@ -950,9 +992,6 @@ export default function JournalStudio() {
   const redoStackRef = useRef<CanvasJSON[]>([]);
   const historyApplyingRef = useRef(false);
   const loadingRef = useRef(false);
-  const historyMutedRef = useRef(false);
-  const historyRef = useRef<string[]>([]);
-  const historyIndexRef = useRef(-1);
 
   const [pages, setPages] = useState<JournalPage[]>(INITIAL_PAGES);
   const [books, setBooks] = useState<JournalBook[]>([INITIAL_BOOK]);
@@ -960,7 +999,7 @@ export default function JournalStudio() {
   const [activeBookId, setActiveBookId] = useState(INITIAL_BOOK.id);
   const [saveState, setSaveState] = useState("准备画布…");
   const [tool, setTool] = useState("select");
-  const [panelTab, setPanelTab] = useState<PanelTab>("stickers");
+  const [panelTab, setPanelTab] = useState<"stickers" | "templates" | "style">("stickers");
   const [selectedLabel, setSelectedLabel] = useState("未选择元素");
   const [selectedKind, setSelectedKind] = useState<JournalObject["journalKind"]>();
   const [selectedLocked, setSelectedLocked] = useState(false);
@@ -988,17 +1027,10 @@ export default function JournalStudio() {
   const [bookTitleDraft, setBookTitleDraft] = useState("");
   const [bookColorDraft, setBookColorDraft] = useState(BOOK_COLORS[0]);
   const [toast, setToast] = useState("");
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
-  const [snapGuide, setSnapGuide] = useState({ x: false, y: false });
-  const [contextPosition, setContextPosition] = useState<{ x: number; y: number } | null>(null);
-  const [exportMenu, setExportMenu] = useState(false);
-  const [printImage, setPrintImage] = useState("");
-  const [isDragging, setIsDragging] = useState(false);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => setToast(""), 2300);
+    window.setTimeout(() => setToast(""), 2200);
   }, []);
 
   const syncActiveBook = useCallback((nextPages: JournalPage[], nextActiveId: string) => {
@@ -1021,7 +1053,7 @@ export default function JournalStudio() {
     const id = activeIdRef.current;
     let preview: string | undefined;
     try {
-      preview = canvas.toDataURL({ format: "png", multiplier: 0.18, quality: 0.78 });
+      preview = canvas.toDataURL({ format: "png", multiplier: 0.18, quality: 0.74 });
     } catch {
       preview = undefined;
     }
@@ -1151,6 +1183,8 @@ export default function JournalStudio() {
     const handleSelection = () => {
       const selected = canvas.getActiveObject() as JournalObject | null;
       setSelectedLabel(objectLabel(selected));
+      setSelectedKind(selected?.journalKind);
+      setSelectedLocked(Boolean(selected?.journalLocked));
       updateSelectionPosition();
       if (selected) {
         const fill = selected.get("fill");
@@ -1212,10 +1246,7 @@ export default function JournalStudio() {
     canvas.on("selection:created", handleSelection);
     canvas.on("selection:updated", handleSelection);
     canvas.on("selection:cleared", handleSelection);
-    canvas.on("object:moving", handleMoving);
-    canvas.on("object:scaling", handleSelection);
-    canvas.on("object:rotating", handleSelection);
-    canvas.on("object:modified", () => { clearGuides(); handleChange(); });
+    canvas.on("object:modified", handleChange);
     canvas.on("object:added", handleChange);
     canvas.on("object:removed", handleChange);
     canvas.on("text:changed", handleChange);
@@ -1284,7 +1315,7 @@ export default function JournalStudio() {
           createBlankPage(canvas, page.date, restoredPaper);
         }
         canvas.requestRenderAll();
-        setSaveState("已保存在这台设备");
+        setSaveState("已保存到本机");
       } catch {
         createSamplePage(canvas, paperStyleRef.current);
         setSaveState("仅在本次打开中保存");
@@ -1315,19 +1346,28 @@ export default function JournalStudio() {
         return;
       }
       if (!active) return;
-      if (event.key === "Delete" || event.key === "Backspace") {
+      if (modifier && event.key.toLowerCase() === "d") {
         event.preventDefault();
+        void duplicateActive();
+        return;
+      }
+      if (modifier && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        toggleLock();
+        return;
+      }
+      if (event.key === "Delete" || event.key === "Backspace") {
         canvas.remove(active);
         canvas.discardActiveObject();
         canvas.requestRenderAll();
         handleSelection();
       }
     };
-    window.addEventListener("keydown", handleDelete);
+    window.addEventListener("keydown", handleKeyDown);
 
     return () => {
       alive = false;
-      window.removeEventListener("keydown", handleDelete);
+      window.removeEventListener("keydown", handleKeyDown);
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       if (historyTimerRef.current) window.clearTimeout(historyTimerRef.current);
       canvas.dispose();
@@ -1518,10 +1558,9 @@ export default function JournalStudio() {
     await persistCanvas(canvas);
     const now = new Date();
     const id = `page-${now.getTime()}`;
-    const chosen = template ? TEMPLATES.find((item) => item.id === template) : undefined;
     const newPage: JournalPage = {
       id,
-      title: chosen?.name ?? "新的一页",
+      title: "新的一页",
       date: `${now.getMonth() + 1}月${now.getDate()}日 · 今天`,
       accent: PAPER_COLORS[(pagesRef.current.length + 2) % PAPER_COLORS.length],
       paperStyle: PAPER_STYLES[0].id,
@@ -1540,23 +1579,7 @@ export default function JournalStudio() {
     setSelectionPosition(null);
     resetCanvasHistory(canvas);
     scheduleSave(canvas);
-    showToast(template ? `“${chosen?.name}”模板已经铺好` : "新纸页已经铺好");
-  };
-
-  const applyTemplate = async (template: TemplateId) => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas) return;
-    const chosen = TEMPLATES.find((item) => item.id === template);
-    if (!window.confirm(`套用“${chosen?.name}”会替换当前页面内容，是否继续？`)) return;
-    loadingRef.current = true;
-    await buildTemplate(canvas, template, pagesRef.current.find((page) => page.id === activeIdRef.current)?.date ?? "今天");
-    loadingRef.current = false;
-    const next = pagesRef.current.map((page) => page.id === activeIdRef.current ? { ...page, title: chosen?.name ?? page.title, accent: chosen?.accent ?? page.accent, template } : page);
-    pagesRef.current = next;
-    setPages(next);
-    resetHistory(canvas);
-    scheduleSave(canvas);
-    showToast("模板已套用，仍然可以自由移动每个元素");
+    showToast("新页面已经铺好啦");
   };
 
   const addText = () => {
@@ -1579,16 +1602,27 @@ export default function JournalStudio() {
     canvas.add(text);
     canvas.setActiveObject(text);
     canvas.requestRenderAll();
+    setSelectedLabel("文字");
     setTool("text");
-    updateSelectionState(canvas);
   };
 
-  const addSticker = (id: StickerId) => {
+  const addSticker = (sticker: string) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
     canvas.isDrawingMode = false;
     const object = decorateObject(
-      new Textbox(sticker, { left: 265, top: 355, width: 100, fontSize: 76, textAlign: "center" }),
+      new Group([
+        new Circle({
+          left: 0,
+          top: 0,
+          radius: 48,
+          fill: "rgba(255,250,240,.94)",
+          stroke: "rgba(142,111,88,.2)",
+          strokeWidth: 1,
+          shadow: new Shadow({ color: "rgba(63,40,28,.16)", blur: 12, offsetY: 6 }),
+        }),
+        new Textbox(sticker, { left: 7, top: 8, width: 82, fontSize: 62, textAlign: "center" }),
+      ], { left: 265, top: 355, angle: -2 }),
       "sticker",
     );
     canvas.add(object);
@@ -1620,8 +1654,8 @@ export default function JournalStudio() {
     canvas.add(tape);
     canvas.setActiveObject(tape);
     canvas.requestRenderAll();
+    setSelectedLabel("纸胶带");
     setTool("tape");
-    updateSelectionState(canvas);
   };
 
   const toggleDraw = () => {
@@ -1634,7 +1668,6 @@ export default function JournalStudio() {
       brush.color = selectedColor;
       brush.width = 3;
       canvas.freeDrawingBrush = brush;
-      canvas.discardActiveObject();
     }
     setTool(next ? "draw" : "select");
     showToast(next ? "画笔已打开，直接在纸上画吧" : "已回到选择模式");
@@ -1825,47 +1858,34 @@ export default function JournalStudio() {
     } finally {
       event.target.value = "";
     }
-    canvas.requestRenderAll();
-    setTool("photo");
-    updateSelectionState(canvas);
-    showToast(added > 1 ? `${added} 张照片已经散落在纸页上` : added === 1 ? "照片已放进手帐" : "这些图片暂时无法读取");
   };
 
-  const handleImageUpload = async (event: ChangeEvent<HTMLInputElement>) => {
-    await addPhotos(Array.from(event.target.files ?? []));
-    event.target.value = "";
-  };
-
-  const handleDrop = async (event: ReactDragEvent<HTMLElement>) => {
-    event.preventDefault();
-    setIsDragging(false);
-    await addPhotos(Array.from(event.dataTransfer.files));
-  };
-
-  const exportPng = () => {
+  const exportPage = () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    canvas.discardActiveObject();
-    canvas.requestRenderAll();
     const dataUrl = canvas.toDataURL({ format: "png", multiplier: 3 });
     const link = document.createElement("a");
     const title = pagesRef.current.find((page) => page.id === activeIdRef.current)?.title ?? "我的手帐";
-    link.download = `${title}-高清.png`;
+    link.download = `${title}.png`;
     link.href = dataUrl;
     link.click();
-    setExportMenu(false);
     showToast("3× 高清图片已经导出");
   };
 
   const exportPdf = () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
-    canvas.discardActiveObject();
-    canvas.requestRenderAll();
-    setPrintImage(canvas.toDataURL({ format: "png", multiplier: 2 }));
-    setExportMenu(false);
-    window.setTimeout(() => window.print(), 120);
-    showToast("在打印面板中选择“存储为 PDF”");
+    const dataUrl = canvas.toDataURL({ format: "png", multiplier: 2.4 });
+    const printWindow = window.open("", "_blank", "width=900,height=1100");
+    if (!printWindow) {
+      showToast("浏览器拦截了打印窗口，请允许弹窗后重试");
+      return;
+    }
+    printWindow.opener = null;
+    printWindow.document.write(`<!doctype html><html lang="zh-CN"><head><title>拾页 · 存为 PDF</title><style>@page{size:A4 portrait;margin:12mm}html,body{margin:0;background:#eee8de}body{min-height:100vh;display:grid;place-items:center}img{display:block;max-width:100%;max-height:273mm;box-shadow:0 12px 42px rgba(51,38,29,.14)}@media print{body{background:#fff}img{box-shadow:none}}</style></head><body><img src="${dataUrl}" alt="手帐页面"></body></html>`);
+    printWindow.document.close();
+    printWindow.setTimeout(() => printWindow.print(), 320);
+    showToast("已打开打印窗口，可选择“存储为 PDF”");
   };
 
   const exportBackup = async () => {
@@ -1930,9 +1950,7 @@ export default function JournalStudio() {
     object.set(updates);
     object.setCoords();
     canvas.requestRenderAll();
-    scheduleHistory(canvas);
     scheduleSave(canvas);
-    updateSelectionState(canvas);
   };
 
   const applyRotation = (angle: number) => {
@@ -1967,7 +1985,6 @@ export default function JournalStudio() {
     if (canvas && object && !(object instanceof FabricImage)) {
       object.set("fill", color);
       canvas.requestRenderAll();
-      scheduleHistory(canvas);
       scheduleSave(canvas);
     }
   };
@@ -2009,21 +2026,27 @@ export default function JournalStudio() {
     showToast("纸张质感已经换好");
   };
 
-  const duplicateActive = async () => {
+  const applyPageTemplate = async (templateId: TemplateId) => {
     const canvas = fabricCanvasRef.current;
-    const active = canvas?.getActiveObject() as JournalObject | null;
-    if (!canvas || !active) {
-      showToast("先选中想复制的元素");
-      return;
+    if (!canvas) return;
+    if (canvas.getObjects().length > 2 && !window.confirm("套用版式会替换当前页内容。继续吗？")) return;
+    const template = PAGE_TEMPLATES.find((item) => item.id === templateId) ?? PAGE_TEMPLATES[0];
+    loadingRef.current = true;
+    canvas.isDrawingMode = false;
+    try {
+      const currentPage = pagesRef.current.find((page) => page.id === activeIdRef.current);
+      await buildPageTemplate(canvas, templateId, currentPage?.date ?? "今天");
+      paperStyleRef.current = template.paper;
+      setSelectedPaperStyle(template.paper);
+    } finally {
+      loadingRef.current = false;
     }
-    const clone = await active.clone(CUSTOM_PROPS) as JournalObject;
-    clone.set({ left: (active.left ?? 0) + 22, top: (active.top ?? 0) + 22 });
-    clone.journalLocked = false;
-    clone.set({ lockMovementX: false, lockMovementY: false, lockScalingX: false, lockScalingY: false, lockRotation: false });
-    canvas.add(clone);
-    canvas.setActiveObject(clone);
-    canvas.requestRenderAll();
-    updateSelectionState(canvas);
+    setSelectedLabel("未选择元素");
+    setSelectedKind(undefined);
+    setSelectionPosition(null);
+    resetCanvasHistory(canvas);
+    scheduleSave(canvas);
+    showToast(`已套用「${template.name}」版式`);
   };
 
   const toggleLock = () => {
@@ -2033,53 +2056,83 @@ export default function JournalStudio() {
       showToast("先选中想锁定的元素");
       return;
     }
-    const next = !active.journalLocked;
-    active.journalLocked = next;
-    active.set({ lockMovementX: next, lockMovementY: next, lockScalingX: next, lockScalingY: next, lockRotation: next, hasControls: !next });
+    const locked = !active.journalLocked;
+    active.journalLocked = locked;
+    active.set({
+      hasControls: !locked,
+      lockMovementX: locked,
+      lockMovementY: locked,
+      lockScalingX: locked,
+      lockScalingY: locked,
+      lockRotation: locked,
+    });
+    active.setCoords();
+    setSelectedLocked(locked);
     canvas.requestRenderAll();
-    scheduleHistory(canvas);
     scheduleSave(canvas);
-    updateSelectionState(canvas);
-    showToast(next ? "元素已经固定在纸上" : "元素已经解锁");
+    showToast(locked ? "元素已锁定" : "元素已解锁");
   };
 
   const cropActive = () => {
     const canvas = fabricCanvasRef.current;
-    const active = canvas?.getActiveObject() as (FabricImage & JournalObject) | null;
+    const active = canvas?.getActiveObject() as JournalObject | null;
     if (!canvas || !(active instanceof FabricImage) || active.journalKind !== "photo") {
-      showToast("先选中一张导入的照片");
+      showToast("先选中一张照片");
       return;
     }
-    const originalWidth = active.journalOriginalWidth ?? active.width;
-    const originalHeight = active.journalOriginalHeight ?? active.height;
-    if (!originalWidth || !originalHeight) return;
-    const displayWidth = active.getScaledWidth();
-    if (active.journalCropMode === "square") {
-      active.set({ width: originalWidth, height: originalHeight, cropX: 0, cropY: 0, scaleX: displayWidth / originalWidth, scaleY: displayWidth / originalWidth });
-      active.journalCropMode = "original";
-      showToast("照片已恢复原始比例");
+    const displayedWidth = active.getScaledWidth();
+    const originalWidth = active.journalOriginalWidth ?? active.width ?? 1;
+    const originalHeight = active.journalOriginalHeight ?? active.height ?? 1;
+    if (active.journalCropMode) {
+      active.set({
+        width: originalWidth,
+        height: originalHeight,
+        cropX: 0,
+        cropY: 0,
+        scaleX: displayedWidth / originalWidth,
+        scaleY: displayedWidth / originalWidth,
+      });
+      active.journalCropMode = false;
+      showToast("已恢复原始画幅");
     } else {
       const size = Math.min(originalWidth, originalHeight);
-      active.set({ width: size, height: size, cropX: (originalWidth - size) / 2, cropY: (originalHeight - size) / 2, scaleX: displayWidth / size, scaleY: displayWidth / size });
-      active.journalCropMode = "square";
-      showToast("照片已聚焦裁成方形");
+      active.journalOriginalWidth = originalWidth;
+      active.journalOriginalHeight = originalHeight;
+      active.set({
+        width: size,
+        height: size,
+        cropX: (originalWidth - size) / 2,
+        cropY: (originalHeight - size) / 2,
+        scaleX: displayedWidth / size,
+        scaleY: displayedWidth / size,
+      });
+      active.journalCropMode = true;
+      showToast("已切换为方形裁剪");
     }
     active.setCoords();
     canvas.requestRenderAll();
-    scheduleHistory(canvas);
     scheduleSave(canvas);
-    updateSelectionState(canvas);
+  };
+
+  const duplicateActive = async () => {
+    const canvas = fabricCanvasRef.current;
+    const active = canvas?.getActiveObject();
+    if (!canvas || !active) {
+      showToast("先选中想复制的元素");
+      return;
+    }
+    const clone = await active.clone(CUSTOM_PROPS);
+    clone.set({ left: (active.left ?? 0) + 24, top: (active.top ?? 0) + 24 });
+    canvas.add(clone);
+    canvas.setActiveObject(clone);
+    canvas.requestRenderAll();
   };
 
   const layerAction = (action: "front" | "back" | "delete") => {
     const canvas = fabricCanvasRef.current;
-    const active = canvas?.getActiveObject() as JournalObject | null;
+    const active = canvas?.getActiveObject();
     if (!canvas || !active) {
       showToast("先选中一个元素");
-      return;
-    }
-    if (active.journalLocked && action === "delete") {
-      showToast("请先解锁这个元素");
       return;
     }
     if (action === "front") canvas.bringObjectToFront(active);
@@ -2091,64 +2144,15 @@ export default function JournalStudio() {
       setSelectionPosition(null);
     }
     canvas.requestRenderAll();
-    scheduleHistory(canvas);
     scheduleSave(canvas);
   };
-
-  const restoreHistory = async (nextIndex: number) => {
-    const canvas = fabricCanvasRef.current;
-    const snapshot = historyRef.current[nextIndex];
-    if (!canvas || !snapshot) return;
-    historyMutedRef.current = true;
-    await canvas.loadFromJSON(JSON.parse(snapshot));
-    historyIndexRef.current = nextIndex;
-    historyMutedRef.current = false;
-    canvas.requestRenderAll();
-    canvas.discardActiveObject();
-    updateSelectionState(canvas);
-    syncHistoryState();
-    scheduleSave(canvas);
-  };
-
-  const undo = useCallback(() => {
-    if (historyIndexRef.current > 0) void restoreHistory(historyIndexRef.current - 1);
-  // restoreHistory intentionally reads the current canvas/history refs.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const redo = useCallback(() => {
-    if (historyIndexRef.current < historyRef.current.length - 1) void restoreHistory(historyIndexRef.current + 1);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const updatePageTitle = (title: string) => {
-    const next = pagesRef.current.map((page) => page.id === activePageId ? { ...page, title } : page);
+    const next = pagesRef.current.map((page) => (page.id === activePageId ? { ...page, title } : page));
     pagesRef.current = next;
     setPages(next);
     void writeWorkspace(syncActiveBook(next, activePageId));
   };
-
-  useEffect(() => {
-    const handleShortcuts = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.matches("input, textarea")) return;
-      const mod = event.metaKey || event.ctrlKey;
-      if (mod && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        if (event.shiftKey) redo(); else undo();
-      }
-      if (mod && event.key.toLowerCase() === "d") {
-        event.preventDefault();
-        void duplicateActive();
-      }
-      if (mod && event.key.toLowerCase() === "l") {
-        event.preventDefault();
-        toggleLock();
-      }
-    };
-    window.addEventListener("keydown", handleShortcuts);
-    return () => window.removeEventListener("keydown", handleShortcuts);
-  });
 
   const activePage = pages.find((page) => page.id === activePageId) ?? pages[0];
   const activeBook = books.find((book) => book.id === activeBookId) ?? books[0];
@@ -2183,7 +2187,8 @@ export default function JournalStudio() {
         <div className="topbar-actions">
           <span className="save-state"><i />{saveState}</span>
           <button className="quiet-button" type="button" onClick={() => void exportBackup()}>备份全部</button>
-          <button className="export-button" type="button" onClick={exportPage}><span>↗</span> 导出图片</button>
+          <button className="quiet-button" type="button" onClick={exportPdf}>存为 PDF</button>
+          <button className="export-button" type="button" onClick={exportPage} aria-label="导出 3× 高清图片"><span>↗</span> 导出图片</button>
         </div>
       </header>
 
@@ -2269,6 +2274,7 @@ export default function JournalStudio() {
             <button type="button" className={tool === "photo" ? "active" : ""} onClick={openImagePicker}><span>▧</span><small>照片</small></button>
             <button type="button" className={tool === "draw" ? "active" : ""} onClick={(event) => handleToolClick(event, toggleDraw)}><span>〆</span><small>画笔</small></button>
             <button type="button" className={tool === "tape" ? "active" : ""} onClick={(event) => handleToolClick(event, addTape)}><span>▰</span><small>胶带</small></button>
+            <button type="button" onClick={() => setPanelTab("templates")}><span>▦</span><small>模板</small></button>
             <button type="button" onClick={openStylePanel}><span>◐</span><small>纸张</small></button>
           </div>
 
@@ -2286,22 +2292,25 @@ export default function JournalStudio() {
               {selectionPosition && (
                 <div className="selection-toolbar" style={{ left: selectionPosition.left, top: selectionPosition.top }} aria-label={`${selectedLabel}快捷操作`}>
                   <button type="button" onClick={() => void duplicateActive()} title="复制">⧉</button>
+                  {selectedKind === "photo" && <button type="button" onClick={cropActive} title="方形裁剪或恢复">⌑</button>}
                   <button type="button" onClick={() => rotateActive(-15)} title="向左旋转 15 度">↺</button>
                   <button type="button" onClick={() => rotateActive(15)} title="向右旋转 15 度">↻</button>
                   <button type="button" onClick={() => layerAction("front")} title="置顶">⇧</button>
                   <button type="button" onClick={() => layerAction("back")} title="下移">⇩</button>
+                  <button type="button" className={selectedLocked ? "is-locked" : ""} onClick={toggleLock} title={selectedLocked ? "解锁" : "锁定"}>{selectedLocked ? "解" : "锁"}</button>
                   <button type="button" onClick={openStylePanel} title="更多样式">◐</button>
                   <button type="button" className="quick-delete" onClick={() => layerAction("delete")} title="删除">×</button>
                 </div>
               )}
             </div>
           </div>
-          <div className="canvas-hint"><span>提示</span> 拖动会自动对齐 · 双击文字编辑 · Ctrl+Z 撤销</div>
+          <div className="canvas-hint"><span>提示</span> 自动吸附 · ⌘Z 撤销 · ⌘D 复制 · ⌘L 锁定</div>
         </section>
 
         <aside className="asset-panel" aria-label="素材和样式">
           <div className="panel-tabs">
             <button type="button" className={panelTab === "stickers" ? "active" : ""} onClick={() => setPanelTab("stickers")}>素材</button>
+            <button type="button" className={panelTab === "templates" ? "active" : ""} onClick={() => setPanelTab("templates")}>模板</button>
             <button type="button" className={panelTab === "style" ? "active" : ""} onClick={openStylePanel}>样式</button>
           </div>
 
@@ -2362,12 +2371,38 @@ export default function JournalStudio() {
                 </div>
               </section>
             </>
+          ) : panelTab === "templates" ? (
+            <>
+              <section className="panel-section template-intro">
+                <small>LAYOUT NOTES</small>
+                <h2>从一张好看的纸页开始</h2>
+                <p>六套版式已经安排好层级、留白与纸张；套用后仍可自由移动每个元素。</p>
+              </section>
+              <section className="panel-section">
+                <div className="section-title"><span>灵感版式</span><small>点击套用</small></div>
+                <div className="template-grid">
+                  {PAGE_TEMPLATES.map((template, index) => (
+                    <button type="button" key={template.id} className={`template-card template-${template.id}`} onClick={() => void applyPageTemplate(template.id)}>
+                      <span className="template-sheet" style={{ backgroundColor: PAPER_STYLES.find((paper) => paper.id === template.paper)?.base }}>
+                        <i style={{ backgroundColor: template.accent }} />
+                        <b>0{index + 1}</b>
+                        <em>{template.name.slice(0, 2)}</em>
+                      </span>
+                      <span><b>{template.name}</b><small>{template.note}</small></span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section className="panel-section template-tip"><b>小提醒</b><p>版式会替换当前页；有内容时会先询问你。</p></section>
+            </>
           ) : (
             <>
               <section className="panel-section selection-card">
                 <div className="section-title"><span>{selectedLabel}</span><small>元素设置</small></div>
                 <div className="object-actions">
                   <button type="button" onClick={() => void duplicateActive()}><span>⧉</span>复制</button>
+                  {selectedKind === "photo" && <button type="button" onClick={cropActive}><span>⌑</span>裁剪</button>}
+                  <button type="button" className={selectedLocked ? "active" : ""} onClick={toggleLock}><span>{selectedLocked ? "解" : "锁"}</span>{selectedLocked ? "解锁" : "锁定"}</button>
                   <button type="button" onClick={() => layerAction("front")}><span>⇧</span>置顶</button>
                   <button type="button" onClick={() => layerAction("back")}><span>⇩</span>下移</button>
                   <button type="button" className="danger" onClick={() => layerAction("delete")}><span>×</span>删除</button>
