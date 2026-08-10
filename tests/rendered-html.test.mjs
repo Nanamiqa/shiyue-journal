@@ -23,5 +23,12 @@ test("renders the Shiyue journal studio", async () => {
   assert.match(html, /把日子贴进纸里/);
   assert.match(html, /导出图片/);
   assert.match(html, /导入照片或贴纸/);
+  assert.match(html, /撤销/);
+  assert.match(html, /自动吸附/);
+  assert.match(html, /存为 PDF/);
+  assert.match(html, /模板/);
+  assert.match(html, /我的手帐库/);
+  assert.match(html, /当前手帐/);
+  assert.match(html, /备份全部/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
 });
