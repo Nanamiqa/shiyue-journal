@@ -33,7 +33,7 @@ const STORE_NAME = "workspaces";
 const MATERIAL_STORE_NAME = "materials";
 const FONT_STORE_NAME = "fonts";
 const WORKSPACE_KEY = "main";
-const BACKGROUND_MODEL = "isnet-general";
+const BACKGROUND_MODEL = "xrds/isnet-general-onnx-int8";
 
 type CanvasJSON = Record<string, unknown>;
 
@@ -199,14 +199,11 @@ let backgroundRemoverPromise: Promise<BackgroundRemovalPipeline> | null = null;
 function loadBackgroundRemover(onProgress: (progress: number) => void) {
   if (!backgroundRemoverPromise) {
     backgroundRemoverPromise = import("@huggingface/transformers").then(async ({ env, pipeline }) => {
-      const basePath = window.location.pathname.startsWith("/shiyue-journal") ? "/shiyue-journal/" : "/";
-      env.allowRemoteModels = false;
-      env.allowLocalModels = true;
-      env.localModelPath = `${basePath}models/`;
+      env.allowRemoteModels = true;
+      env.allowLocalModels = false;
       const remover = await pipeline("background-removal", BACKGROUND_MODEL, {
         device: "wasm",
         dtype: "q8",
-        local_files_only: true,
         progress_callback: (event: { progress?: number }) => {
           if (typeof event.progress === "number") onProgress(Math.round(event.progress));
         },
@@ -2582,7 +2579,7 @@ export default function JournalStudio() {
               {isMakingSticker && (
                 <div className="model-progress" role="status">
                   <div><span style={{ width: `${Math.max(4, modelProgress)}%` }} /></div>
-                  <p>{modelProgress < 70 ? "首次载入识别模型…" : modelProgress < 92 ? "正在识别主体与边缘…" : "正在制作贴纸白边…"}</p>
+                  <p>{modelProgress < 70 ? "首次下载开源识别模型…" : modelProgress < 92 ? "正在识别主体与边缘…" : "正在制作贴纸白边…"}</p>
                 </div>
               )}
 
@@ -2594,7 +2591,7 @@ export default function JournalStudio() {
                   <span>✦</span><b>{isMakingSticker ? "正在制作…" : "自动转贴纸"}</b><small>本地识别主体</small>
                 </button>
               </div>
-              <p className="model-note">首次使用会从本项目载入约 42 MB 模型，之后由浏览器缓存；无需外部服务，图片不会上传。</p>
+              <p className="model-note">首次使用会下载约 42 MB 开源模型并由浏览器缓存；识别全程在本机完成，图片不会上传。</p>
             </div>
           </section>
         </div>

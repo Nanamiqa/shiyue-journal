@@ -24,9 +24,9 @@
 - 3× 高清 PNG 导出，以及通过系统打印保存为 PDF
 - 桌面与移动端自适应界面
 
-自动抠图模型随项目一起部署，首次使用时浏览器会载入并缓存约 42 MB，处理过程完全在本机完成，图片不会上传，也不依赖外部模型服务。
+自动抠图模型来自开源模型仓库，首次使用时浏览器会下载并缓存约 42 MB；之后的识别与处理完全在本机完成，图片不会上传。
 
-抠图运行时使用 Apache-2.0 许可的 Transformers.js；量化 ISNet 模型来自 `xrds/isnet-general-onnx-int8`，按 MIT 许可使用，许可文本随模型保存在项目中。
+抠图运行时使用 Apache-2.0 许可的 Transformers.js；量化 ISNet 模型来自 `xrds/isnet-general-onnx-int8`，按 MIT 许可使用。
 
 内置字体通过 Fontsource 随项目自托管，字体作者、来源及 OFL 1.1 许可文本见 `public/fonts/`。
 
