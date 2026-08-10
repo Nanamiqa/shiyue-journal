@@ -1,5 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
+import "@fontsource/lxgw-wenkai/500.css";
+import "@fontsource/ma-shan-zheng/400.css";
+import "@fontsource/long-cang/400.css";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {

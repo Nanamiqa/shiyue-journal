@@ -1,0 +1,6 @@
+{
+  "model_type": "isnet",
+  "transformers.js_config": {
+    "dtype": "q8"
+  }
+}
