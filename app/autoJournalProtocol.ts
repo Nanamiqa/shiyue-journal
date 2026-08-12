@@ -74,6 +74,14 @@ const sizes = new Set<JournalPhotoSize>(["large", "medium", "small"]);
 const treatments = new Set<JournalPhotoTreatment>(["warm", "cool", "neutral"]);
 const styles = new Set<JournalLayoutPlan["layoutStyle"]>(["asymmetric", "airy", "story", "collage"]);
 
+function finiteInRange(value: unknown, min: number, max: number) {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function isHexColor(value: unknown) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+}
+
 function text(value: unknown, fallback: string, maxLength: number) {
   if (typeof value !== "string") return fallback;
   const cleaned = value.replace(/\s+/g, " ").trim();
@@ -170,9 +178,18 @@ export function isJournalPlanRequest(value: unknown): value is JournalPlanReques
     Array.isArray(request.photos) &&
     request.photos.length >= 3 && request.photos.length <= 6 &&
     request.photos.every((photo) => (
-      photo && typeof photo.id === "string" && typeof photo.aspect === "number" &&
-      Number.isFinite(photo.aspect) && typeof photo.cutoutScore === "number" &&
-      photo.focus && typeof photo.focus.x === "number" && typeof photo.focus.y === "number"
-    ))
+      photo && typeof photo.id === "string" && photo.id.length > 0 && photo.id.length <= 120 &&
+      typeof photo.name === "string" && photo.name.length <= 180 &&
+      finiteInRange(photo.width, 1, 50_000) && finiteInRange(photo.height, 1, 50_000) &&
+      finiteInRange(photo.aspect, 0.02, 50) &&
+      ["portrait", "landscape", "square"].includes(String(photo.orientation)) &&
+      finiteInRange(photo.brightness, 0, 1) && finiteInRange(photo.saturation, 0, 1) &&
+      finiteInRange(photo.contrast, 0, 1) && finiteInRange(photo.warmth, -1, 1) &&
+      Array.isArray(photo.palette) && photo.palette.length === 2 && photo.palette.every(isHexColor) &&
+      photo.focus && finiteInRange(photo.focus.x, 0, 1) && finiteInRange(photo.focus.y, 0, 1) &&
+      finiteInRange(photo.focus.confidence, 0, 1) && finiteInRange(photo.subjectArea, 0, 1) &&
+      finiteInRange(photo.edgeTouches, 0, 4) && Number.isInteger(photo.edgeTouches) &&
+      finiteInRange(photo.cutoutScore, 0, 1)
+    )) && new Set(request.photos.map((photo) => photo.id)).size === request.photos.length
   );
 }

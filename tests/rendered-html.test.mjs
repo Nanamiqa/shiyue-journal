@@ -32,6 +32,9 @@ test("renders the Shiyue journal studio", async () => {
   assert.match(html, /我的手帐库/);
   assert.match(html, /当前手帐/);
   assert.match(html, /备份全部/);
+  assert.match(html, /<small>版本<\/small>/);
+  assert.match(html, /画布缩放/);
+  assert.match(html, /<small>图层<\/small>/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
 });
 
@@ -48,7 +51,16 @@ test("bundles the realistic journal templates and material atlases", async () =>
   assert.match(source, /analyzeJournalPhotos/);
   assert.match(source, /compileJournalFrames/);
   assert.match(source, /convertAutoJournalSticker/);
-  assert.match(source, /智能生成真人手帐/);
+  assert.match(source, /智能生成真人手帐|多图一键生成真人手帐/);
+  assert.match(source, /生成 3 个版式方案/);
+  assert.match(source, /一键成页前/);
+  assert.match(source, /storage\.estimate/);
+  assert.match(source, /candidate\.frames/);
+  assert.match(source, /clampRotatedFrame/);
+  assert.match(source, /plannedFrames \?\? compileJournalFrames/);
+  assert.match(source, /originX: "center"/);
+  assert.match(source, /left: frame\.left \+ frame\.width \/ 2/);
+  assert.match(source, /fitFabricObjectWithinPage/);
 
   const planner = await readFile(new URL("../app/api/journal-plan/route.ts", import.meta.url), "utf8");
   assert.match(planner, /DEEPSEEK_API_KEY/);
@@ -67,9 +79,20 @@ test("keeps the smart planner key on the server and falls back when it is absent
   const { default: worker } = await import(workerUrl.href);
   const photos = ["one", "two", "three"].map((id) => ({
     id,
+    name: `${id}.jpg`,
+    width: 1200,
+    height: 900,
     aspect: 1,
+    orientation: "square",
+    brightness: 0.55,
+    saturation: 0.4,
+    contrast: 0.2,
+    warmth: 0.05,
+    palette: ["#aa8866", "#eeddcc"],
     cutoutScore: 0.6,
-    focus: { x: 0.5, y: 0.5 },
+    focus: { x: 0.5, y: 0.5, confidence: 0.7 },
+    subjectArea: 0.4,
+    edgeTouches: 1,
   }));
   const response = await worker.fetch(
     new Request("http://localhost/api/journal-plan", {
@@ -90,4 +113,29 @@ test("keeps the smart planner key on the server and falls back when it is absent
   );
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { code: "AI_NOT_CONFIGURED" });
+});
+
+test("rejects incomplete photo profiles before calling the planner", async () => {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("planner-validation-test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  const response = await worker.fetch(
+    new Request("http://localhost/api/journal-plan", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mood: "cream",
+        date: "今天",
+        context: "",
+        titleHint: "今天的小事",
+        generateCopy: true,
+        allowSticker: true,
+        photos: ["one", "two", "three"].map((id) => ({ id, aspect: 1, cutoutScore: 0.6, focus: { x: 0.5, y: 0.5 } })),
+      }),
+    }),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "照片档案或生成参数无效" });
 });

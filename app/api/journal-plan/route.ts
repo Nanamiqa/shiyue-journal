@@ -1,6 +1,6 @@
 import {
   isJournalPlanRequest,
-  type JournalLayoutPlan,
+  normalizeJournalPlan,
   type JournalPlanRequest,
 } from "../../autoJournalProtocol";
 
@@ -85,6 +85,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const timeout = AbortSignal.timeout(18_000);
     const response = await fetch("https://api.deepseek.com/chat/completions", {
       method: "POST",
       headers: {
@@ -101,6 +102,7 @@ export async function POST(request: Request) {
         max_tokens: 2400,
         thinking: { type: "disabled" },
       }),
+      signal: timeout,
     });
     if (!response.ok) {
       const detail = await response.text();
@@ -112,8 +114,24 @@ export async function POST(request: Request) {
     };
     const content = payload.choices?.[0]?.message?.content;
     if (!content) return Response.json({ code: "AI_EMPTY_RESPONSE" }, { status: 502 });
-    const plan = JSON.parse(content) as JournalLayoutPlan;
-    return Response.json({ plan });
+    const fallback = {
+      version: 1 as const,
+      layoutStyle: "asymmetric" as const,
+      title: body.titleHint,
+      subtitle: "",
+      notes: ["", ""] as [string, string],
+      photos: body.photos.map((photo, index) => ({
+        id: photo.id,
+        role: index === 0 ? "hero" as const : "support" as const,
+        region: index % 2 === 0 ? "top-left" as const : "bottom-right" as const,
+        size: index === 0 ? "large" as const : "medium" as const,
+        treatment: "neutral" as const,
+        caption: "",
+      })),
+      decorationDensity: "light" as const,
+    };
+    const plan = normalizeJournalPlan(JSON.parse(content), body, fallback);
+    return Response.json({ plan }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("DeepSeek journal planning error", error);
     return Response.json({ code: "AI_REQUEST_FAILED" }, { status: 502 });
