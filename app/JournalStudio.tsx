@@ -25,6 +25,14 @@ import {
   Triangle,
 } from "fabric";
 import type { BackgroundRemovalPipeline } from "@huggingface/transformers";
+import {
+  normalizeJournalPlan,
+  type JournalLayoutPhoto,
+  type JournalLayoutPlan,
+  type JournalPhotoProfile,
+  type JournalPhotoRegion,
+  type JournalPlanRequest,
+} from "./autoJournalProtocol";
 
 const PAGE_WIDTH = 620;
 const PAGE_HEIGHT = 820;
@@ -127,6 +135,19 @@ type JournalObject = FabricObject & {
 };
 
 type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage" | "field" | "archive" | "candy" | "quiet";
+type AutoJournalMoodId = JournalPlanRequest["mood"];
+
+type AutoJournalFrame = {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  angle: number;
+  tone: "warm" | "cool" | "neutral";
+  role: JournalLayoutPhoto["role"];
+  caption: string;
+};
 
 const CUSTOM_PROPS = [
   "journalKind",
@@ -201,6 +222,22 @@ const PAGE_TEMPLATES: Array<{ id: TemplateId; name: string; note: string; paper:
   { id: "candy", name: "糖果拼贴", note: "纤维 · 韩系多图", paper: "milk-fiber", accent: "#e7a8b5" },
   { id: "quiet", name: "留白日签", note: "白纸 · 极简日签", paper: "gallery-white", accent: "#8397a2" },
 ];
+const AUTO_JOURNAL_MOODS: Array<{
+  id: AutoJournalMoodId;
+  name: string;
+  note: string;
+  paper: string;
+  accent: string;
+  defaultTitle: string;
+  subtitle: string;
+  handwriting: string;
+}> = [
+  { id: "cream", name: "奶油日常", note: "柔暖 · 韩系生活感", paper: "milk-fiber", accent: "#dfa0aa", defaultTitle: "今天也有小小的好天气", subtitle: "ORDINARY MOMENTS / SOFT LIGHT", handwriting: "把今天散落的小事贴在一起。\n花、光和刚刚好的风，都值得留下。" },
+  { id: "cool", name: "清冷留白", note: "雾蓝 · 安静克制", paper: "gallery-white", accent: "#88a4af", defaultTitle: "安静发生的这一天", subtitle: "A QUIET DAY / 16:47", handwriting: "光在房间里停了一会儿。\n没有大事，普通的一天也很好。" },
+  { id: "vintage", name: "旧书时光", note: "旧纸 · 书页收藏感", paper: "book", accent: "#8b684c", defaultTitle: "留在纸页里的时间", subtitle: "THINGS I WANT TO KEEP", handwriting: "旧纸片会记得当时的温度。\n把喜欢的片段，留给以后重读。" },
+  { id: "travel", name: "旅行票据", note: "牛皮 · 沿途收集", paper: "kraft", accent: "#76543b", defaultTitle: "沿途收集", subtitle: "FIELD NOTES / SMALL FINDS", handwriting: "车窗外的风景慢慢向后退。\n带回来的，还有路上那阵很轻的风。" },
+];
+
 const FEATURED_FONTS = [
   { label: "拾页宋体", family: "'Noto Serif SC Variable', 'Songti SC', serif", mood: "文艺标题", sample: "把今天慢慢收好", license: "OFL" },
   { label: "霞鹜文楷", family: "'LXGW WenKai', 'Kaiti SC', cursive", mood: "自然手写", sample: "风吹来好天气", license: "OFL-1.1" },
@@ -402,7 +439,7 @@ function handmadeOffset(seed: string, key: string, amount: number) {
   return (seededUnit(`${seed}:${key}`) * 2 - 1) * amount;
 }
 
-function physicalShadow(depth: MaterialDepth, seed = depth) {
+function physicalShadow(depth: MaterialDepth, seed: string = depth) {
   const settings: Record<MaterialDepth, { alpha: number; blur: number; x: number; y: number }> = {
     ink: { alpha: 0.045, blur: 0.45, x: 0.08, y: 0.2 },
     tape: { alpha: 0.11, blur: 1.6, x: 0.55, y: 1.25 },
@@ -1057,6 +1094,380 @@ async function templateScannedMaterial(
       shadow: physicalShadow(kind === "tape" ? "tape" : "paper", `scan-fallback:${assetId}`),
     }), kind);
   }
+}
+
+async function autoJournalPhotoFrame(source: string, frame: AutoJournalFrame, seed: string) {
+  try {
+    const image = await FabricImage.fromURL(source);
+    const sourceWidth = image.width || 1;
+    const sourceHeight = image.height || 1;
+    const sourceRatio = sourceWidth / sourceHeight;
+    const frameRatio = frame.width / frame.height;
+    const cropWidth = sourceRatio > frameRatio ? sourceHeight * frameRatio : sourceWidth;
+    const cropHeight = sourceRatio > frameRatio ? sourceHeight : sourceWidth / frameRatio;
+    const horizontalBias = handmadeOffset(seed, "focus-x", Math.max(0, sourceWidth - cropWidth) * 0.18);
+    const verticalBias = handmadeOffset(seed, "focus-y", Math.max(0, sourceHeight - cropHeight) * 0.14);
+    const cropX = Math.max(0, Math.min(sourceWidth - cropWidth, (sourceWidth - cropWidth) / 2 + horizontalBias));
+    const cropY = Math.max(0, Math.min(sourceHeight - cropHeight, (sourceHeight - cropHeight) / 2 + verticalBias));
+    image.set({
+      left: frame.left,
+      top: frame.top,
+      width: cropWidth,
+      height: cropHeight,
+      cropX,
+      cropY,
+      scaleX: frame.width / cropWidth,
+      scaleY: frame.height / cropHeight,
+      angle: frame.angle,
+      stroke: "#fffdf8",
+      strokeWidth: 7,
+      strokeUniform: true,
+      shadow: physicalShadow("photo", `${seed}:photo`),
+    });
+    const journalImage = image as FabricImage & JournalObject;
+    journalImage.journalOriginalWidth = sourceWidth;
+    journalImage.journalOriginalHeight = sourceHeight;
+    journalImage.journalCropMode = true;
+    return decorateObject(image, "photo");
+  } catch {
+    return decorateObject(new Rect({
+      left: frame.left,
+      top: frame.top,
+      width: frame.width,
+      height: frame.height,
+      angle: frame.angle,
+      fill: "#e9dfd3",
+      stroke: "#fffdf8",
+      strokeWidth: 7,
+      shadow: physicalShadow("photo", `${seed}:fallback`),
+    }), "decor");
+  }
+}
+
+async function autoJournalSticker(source: string, frame: AutoJournalFrame, shadow = true) {
+  const image = await FabricImage.fromURL(source);
+  const sourceWidth = image.width || 1;
+  const sourceHeight = image.height || 1;
+  const scale = Math.min(frame.width / sourceWidth, frame.height / sourceHeight);
+  image.set({
+    left: frame.left,
+    top: frame.top,
+    scaleX: scale,
+    scaleY: scale,
+    angle: frame.angle,
+    shadow: shadow ? physicalShadow("raised", `auto-sticker:${frame.id}`) : undefined,
+  });
+  return decorateObject(image, "sticker");
+}
+
+const AUTO_REGIONS: Record<JournalPhotoRegion, { x: number; y: number }> = {
+  "top-left": { x: 0.08, y: 0.18 },
+  "top-right": { x: 0.61, y: 0.17 },
+  "middle-left": { x: 0.07, y: 0.43 },
+  center: { x: 0.34, y: 0.37 },
+  "middle-right": { x: 0.61, y: 0.41 },
+  "bottom-left": { x: 0.09, y: 0.60 },
+  "bottom-right": { x: 0.59, y: 0.59 },
+};
+
+function makeLocalJournalPlan(
+  profiles: JournalPhotoProfile[],
+  moodId: AutoJournalMoodId,
+  title: string,
+  seed: string,
+  allowSticker: boolean,
+): JournalLayoutPlan {
+  const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
+  const hero = [...profiles].sort((a, b) => (
+    (b.width * b.height) / 1_000_000 + b.contrast * 2.2 + b.saturation * 0.35 -
+    ((a.width * a.height) / 1_000_000 + a.contrast * 2.2 + a.saturation * 0.35)
+  ))[0];
+  const sticker = allowSticker
+    ? [...profiles].filter((photo) => photo.id !== hero.id && photo.cutoutScore >= 0.58)
+      .sort((a, b) => b.cutoutScore - a.cutoutScore)[0]
+    : undefined;
+  const regionSequences: JournalPhotoRegion[][] = [
+    ["top-left", "top-right", "bottom-right", "bottom-left", "middle-right", "center"],
+    ["top-right", "middle-left", "bottom-left", "bottom-right", "top-left", "center"],
+    ["middle-left", "top-right", "bottom-right", "top-left", "bottom-left", "center"],
+    ["top-left", "middle-right", "bottom-left", "bottom-right", "top-right", "center"],
+  ];
+  const sequence = regionSequences[Math.floor(seededUnit(`${seed}:region-sequence`) * regionSequences.length)];
+  const ordered = [hero, ...profiles.filter((photo) => photo.id !== hero.id).sort((a, b) => (
+    Math.abs(b.aspect - 1) - Math.abs(a.aspect - 1) + handmadeOffset(seed, `order:${a.id}`, 0.2)
+  ))];
+  return {
+    version: 1,
+    layoutStyle: profiles.length <= 3 ? "airy" : seededUnit(`${seed}:style`) > 0.52 ? "story" : "asymmetric",
+    title: title.trim() || mood.defaultTitle,
+    subtitle: mood.subtitle,
+    notes: mood.handwriting.split("\n").slice(0, 2) as [string, string],
+    photos: ordered.map((profile, index) => {
+      const isHero = profile.id === hero.id;
+      const isSticker = profile.id === sticker?.id;
+      return {
+        id: profile.id,
+        role: isHero ? "hero" : isSticker ? "sticker" : index === ordered.length - 1 ? "detail" : "support",
+        region: isSticker ? (index % 2 ? "middle-right" : "bottom-left") : sequence[index % sequence.length],
+        size: isHero ? "large" : isSticker || index > 3 ? "small" : "medium",
+        treatment: profile.warmth > 0.04 ? "warm" : profile.warmth < -0.04 ? "cool" : "neutral",
+        caption: "",
+        anchorTo: isSticker ? hero.id : undefined,
+      } satisfies JournalLayoutPhoto;
+    }),
+    decorationDensity: profiles.length >= 5 ? "light" : "medium",
+  };
+}
+
+function frameSizeForPhoto(photo: JournalLayoutPhoto, profile: JournalPhotoProfile, photoCount: number) {
+  const roleWidth = photo.role === "hero" ? (photoCount <= 3 ? 292 : 250) : photo.role === "sticker" ? 118 : photo.size === "small" ? 138 : 178;
+  const aspect = Math.max(0.68, Math.min(1.48, profile.aspect));
+  let width = roleWidth;
+  let height = width / aspect;
+  const maxHeight = photo.role === "hero" ? 238 : photo.role === "sticker" ? 145 : 183;
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height * aspect;
+  }
+  return { width, height };
+}
+
+function overlapArea(a: AutoJournalFrame, b: AutoJournalFrame) {
+  const overlapWidth = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
+  const overlapHeight = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
+  return overlapWidth * overlapHeight;
+}
+
+function compileJournalFrames(
+  plan: JournalLayoutPlan,
+  profiles: JournalPhotoProfile[],
+  seed: string,
+) {
+  const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
+  const frames: AutoJournalFrame[] = [];
+  const safe = { left: 40, right: PAGE_WIDTH - 40, top: 132, bottom: PAGE_HEIGHT - 170 };
+  const roleOrder: Record<JournalLayoutPhoto["role"], number> = { hero: 0, support: 1, detail: 2, sticker: 3 };
+  const orderedPhotos = [...plan.photos].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
+  for (const item of orderedPhotos) {
+    const profile = profileById.get(item.id);
+    if (!profile) continue;
+    const size = frameSizeForPhoto(item, profile, profiles.length);
+    const region = AUTO_REGIONS[item.region];
+    const anchor = item.role === "sticker"
+      ? frames.find((frame) => frame.id === item.anchorTo) ?? frames.find((frame) => frame.role === "hero")
+      : undefined;
+    const desiredLeft = anchor
+      ? anchor.left + anchor.width - size.width * 0.28
+      : region.x * PAGE_WIDTH;
+    const desiredTop = anchor
+      ? anchor.top + anchor.height - size.height * 0.36
+      : region.y * PAGE_HEIGHT;
+    let candidate: AutoJournalFrame | undefined;
+    let bestPenalty = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 28; attempt += 1) {
+      const spreadX = attempt === 0 ? 0 : 34 + attempt * 2.8;
+      const spreadY = attempt === 0 ? 0 : 27 + attempt * 2.1;
+      const left = Math.max(safe.left, Math.min(safe.right - size.width,
+        desiredLeft + handmadeOffset(seed, `${item.id}:x:${attempt}`, anchor ? spreadX * 0.45 : spreadX),
+      ));
+      const top = Math.max(safe.top, Math.min(safe.bottom - size.height,
+        desiredTop + handmadeOffset(seed, `${item.id}:y:${attempt}`, anchor ? spreadY * 0.45 : spreadY),
+      ));
+      const next: AutoJournalFrame = {
+        id: item.id,
+        left,
+        top,
+        width: size.width,
+        height: size.height,
+        angle: handmadeOffset(seed, `${item.id}:angle`, item.role === "sticker" ? 7.5 : 3.2),
+        tone: item.treatment,
+        role: item.role,
+        caption: item.caption,
+      };
+      const overlap = frames.reduce((sum, frame) => {
+        const allowed = item.role === "sticker" ? size.width * size.height * 0.26 : 0;
+        return sum + Math.max(0, overlapArea(next, frame) - allowed);
+      }, 0);
+      const edgePenalty = (Math.abs(left - desiredLeft) + Math.abs(top - desiredTop)) * 0.08;
+      const penalty = overlap + edgePenalty;
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        candidate = next;
+      }
+      if (penalty < 36) break;
+    }
+    if (candidate) frames.push(candidate);
+  }
+  return frames;
+}
+
+async function requestAiJournalPlan(request: JournalPlanRequest, fallback: JournalLayoutPlan) {
+  try {
+    const response = await fetch("/api/journal-plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    if (!response.ok) return { plan: fallback, source: "local" as const };
+    const payload = await response.json() as { plan?: unknown };
+    return { plan: normalizeJournalPlan(payload.plan, request, fallback), source: "ai" as const };
+  } catch {
+    return { plan: fallback, source: "local" as const };
+  }
+}
+
+async function convertAutoJournalSticker(photo: MaterialAsset, outline: number, onProgress: (progress: number) => void) {
+  const remover = await loadBackgroundRemover(onProgress);
+  const transparentImage = await remover(photo.dataUrl);
+  const transparentDataUrl = await blobToDataUrl(await transparentImage.toBlob("image/png"));
+  return addStickerOutline(transparentDataUrl, outline);
+}
+
+async function buildAutoJournalPage(
+  canvas: Canvas,
+  photos: MaterialAsset[],
+  profiles: JournalPhotoProfile[],
+  plan: JournalLayoutPlan,
+  generatedStickers: Map<string, string>,
+  moodId: AutoJournalMoodId,
+  date: string,
+) {
+  const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
+  const photoCount = Math.max(3, Math.min(6, photos.length));
+  const seed = `auto-journal:${mood.id}:${date}:${photos.map((photo) => photo.name).join("|")}`;
+  const placedFrames = compileJournalFrames(plan, profiles, seed);
+  const photoById = new Map(photos.map((photo) => [photo.id, photo]));
+  await Promise.allSettled([
+    document.fonts.load('300 16px "LXGW WenKai"', "今天慢慢收好"),
+    document.fonts.load('400 16px "Ma Shan Zheng"', "今日的小小欢喜"),
+  ]);
+  await document.fonts.ready;
+  const photoObjects = await Promise.all(placedFrames.map((frame, index) => {
+    const photo = photoById.get(frame.id);
+    if (!photo) throw new Error("photo missing from layout plan");
+    const sticker = generatedStickers.get(frame.id);
+    return frame.role === "sticker" && sticker
+      ? autoJournalSticker(sticker, frame)
+      : autoJournalPhotoFrame(photo.dataUrl, frame, `${seed}:frame:${index}`);
+  }));
+  const framedPhotos = placedFrames.filter((frame) => frame.role !== "sticker" || !generatedStickers.has(frame.id));
+  const mats = framedPhotos.map((frame, index) => makePhotoMat(
+    frame.left - 8 + handmadeOffset(seed, `mat:${index}:left`, 0.8),
+    frame.top - 8 + handmadeOffset(seed, `mat:${index}:top`, 0.7),
+    frame.width + 17,
+    frame.height + 18,
+    frame.angle + handmadeOffset(seed, `mat:${index}:angle`, 0.2),
+    mood.id === "vintage" || mood.id === "travel" ? "#f4ead2" : "#fffdf8",
+  ));
+  const surfaces = framedPhotos.map((frame, index) => makePhotoSurface(
+    frame.left,
+    frame.top,
+    frame.width,
+    frame.height,
+    frame.angle,
+    `${seed}:surface:${index}`,
+    frame.tone,
+  ));
+  const heroFrame = placedFrames.find((frame) => frame.role === "hero") ?? placedFrames[0];
+  const supportFrame = [...placedFrames].reverse().find((frame) => frame.role !== "sticker" && frame.id !== heroFrame?.id) ?? heroFrame;
+  const scrapLeft = Math.max(28, Math.min(PAGE_WIDTH - 270, (heroFrame?.left ?? 48) - 24));
+  const scrapRight = Math.max(310, Math.min(PAGE_WIDTH - 244, (supportFrame?.left ?? 350) - 18));
+  const scrapTop = Math.max(106, (heroFrame?.top ?? 144) - 30);
+  const secondScrapTop = Math.max(112, (supportFrame?.top ?? 158) - 24);
+  const topScraps = mood.id === "cream"
+    ? await Promise.all([
+      templateScannedMaterial("gingham", scrapLeft, scrapTop, 248, 136, -1.2 + handmadeOffset(seed, "scrap-a", 1.4), "decor", 0.84),
+      templateScannedMaterial("blueStripe", scrapRight, secondScrapTop, 226, 112, 1.2 + handmadeOffset(seed, "scrap-b", 1.4), "decor", 0.82),
+    ])
+    : mood.id === "cool"
+      ? await Promise.all([
+        templateScannedMaterial("blueStripe", scrapLeft, scrapTop, 216, 112, -1.7 + handmadeOffset(seed, "scrap-a", 1.2), "decor", 0.74),
+        templateScannedMaterial("cream", scrapRight, secondScrapTop, 224, 126, 1.1 + handmadeOffset(seed, "scrap-b", 1.2), "decor", 0.76),
+      ])
+      : mood.id === "travel"
+        ? await Promise.all([
+          templateScannedMaterial("ticket", scrapRight, Math.max(96, secondScrapTop - 14), 194, 92, 3.8 + handmadeOffset(seed, "scrap-a", 2), "sticker", 0.94),
+          templateScannedMaterial("receipt", Math.min(PAGE_WIDTH - 90, (supportFrame?.left ?? 480) + (supportFrame?.width ?? 120) - 36), Math.min(500, (supportFrame?.top ?? 320) + 36), 76, 156, -3.4 + handmadeOffset(seed, "scrap-b", 1.6), "sticker", 0.88),
+        ])
+        : await Promise.all([
+          templateScannedMaterial("oldBook", scrapLeft, scrapTop, 248, 142, -1.1 + handmadeOffset(seed, "scrap-a", 1.3), "decor", 0.84),
+          templateScannedMaterial("cream", scrapRight, secondScrapTop, 228, 132, 1.3 + handmadeOffset(seed, "scrap-b", 1.3), "decor", 0.78),
+        ]);
+  const tapeOneLeft = Math.max(46, Math.min(PAGE_WIDTH - 130, (heroFrame?.left ?? 100) + (heroFrame?.width ?? 180) * 0.23));
+  const tapeOneTop = Math.max(114, (heroFrame?.top ?? 150) - 16);
+  const tapeTwoLeft = Math.max(46, Math.min(PAGE_WIDTH - 130, (supportFrame?.left ?? 400) + (supportFrame?.width ?? 160) * 0.38));
+  const tapeTwoTop = Math.max(128, (supportFrame?.top ?? 420) - 13);
+  const tapes = mood.id === "cool"
+    ? await Promise.all([
+      templateScannedMaterial("sageTape", tapeOneLeft, tapeOneTop, 113, 28, 4 + handmadeOffset(seed, "tape-a", 3), "tape", 0.74),
+      templateScannedMaterial("peachTape", tapeTwoLeft, tapeTwoTop, 112, 27, -4 + handmadeOffset(seed, "tape-b", 3), "tape", 0.66),
+    ])
+    : await Promise.all([
+      templateScannedMaterial("peachTape", tapeOneLeft, tapeOneTop, 116, 29, 4 + handmadeOffset(seed, "tape-a", 3), "tape", 0.78),
+      templateScannedMaterial("sageTape", tapeTwoLeft, tapeTwoTop, 114, 28, -4 + handmadeOffset(seed, "tape-b", 3), "tape", 0.74),
+    ]);
+
+  canvas.clear();
+  applyPaperStyle(canvas, mood.paper);
+  canvas.add(
+    makeAmbientPaperLight(mood.id === "cream" ? "pastel" : "quiet"),
+    ...makePaperImperfections(seed, mood.id === "cream" ? "pastel" : mood.id === "cool" ? "quiet" : "aged"),
+    ...topScraps,
+    ...mats,
+    ...photoObjects,
+    ...surfaces,
+    ...tapes,
+    templateText(plan.title.trim() || mood.defaultTitle, {
+      left: 48,
+      top: 42,
+      width: 386,
+      fontFamily: mood.id === "travel" ? "Georgia, 'Songti SC', serif" : "'Noto Serif SC Variable', 'Songti SC', serif",
+      fontSize: plan.title.trim().length > 13 ? 25 : 31,
+      fontWeight: 600,
+      fill: mood.id === "cool" ? "#46545a" : mood.id === "travel" ? "#543a2a" : "#55433b",
+      angle: handmadeOffset(seed, "title-angle", 0.25),
+    }),
+    templateText(plan.subtitle || mood.subtitle, { left: 51, top: 91, width: 360, fontFamily: TEMPLATE_SANS_FONT, fontSize: 7, fontWeight: 700, fill: mood.accent, charSpacing: 105 }),
+    templateText(date, { left: 432, top: 52, width: 132, fontFamily: TEMPLATE_SANS_FONT, fontSize: 9, fontWeight: 700, fill: mood.accent, textAlign: "right", charSpacing: 42 }),
+    ...templateHandwrittenLines(plan.notes.join("\n"), {
+      left: photoCount <= 3 ? 69 : 72,
+      top: photoCount <= 3 ? 640 : 665,
+      width: 430,
+      fontSize: photoCount <= 3 ? 17 : 15,
+      lineHeight: 1.7,
+      fill: mood.id === "cool" ? "#52595b" : mood.id === "travel" ? "#4f3828" : "#5d514a",
+      angle: -0.6 + handmadeOffset(seed, "hand-angle", 0.3),
+    }, `${seed}:handwriting`),
+    templateText(`${String(photoCount).padStart(2, "0")} SCENES · MADE FROM YOUR PHOTOS`, { left: 72, top: 754, width: 455, fontFamily: "Georgia, serif", fontSize: 7, fontStyle: "italic", fill: mood.accent, charSpacing: 52 }),
+  );
+  placedFrames.filter((frame) => frame.caption).forEach((frame, index) => {
+    canvas.add(templateText(frame.caption, {
+      left: Math.max(42, Math.min(PAGE_WIDTH - 150, frame.left + 8)),
+      top: Math.min(PAGE_HEIGHT - 154, frame.top + frame.height + 7),
+      width: 142,
+      fontFamily: TEMPLATE_HAND_FONT,
+      fontSize: 10,
+      fill: mood.id === "cool" ? "#657178" : "#716056",
+      angle: frame.angle + handmadeOffset(seed, `caption:${index}`, 0.6),
+    }));
+  });
+  if (mood.id === "travel") canvas.add(makePressedSprig(
+    seededUnit(`${seed}:sprig-side`) > 0.5 ? 518 : 38,
+    622 + handmadeOffset(seed, "sprig-y", 16),
+    0.72,
+    "#6f7557",
+  ));
+  if (mood.id === "vintage") canvas.add(makePaperSticker("stamp").set({
+    left: seededUnit(`${seed}:stamp-side`) > 0.5 ? 476 : 52,
+    top: 642 + handmadeOffset(seed, "stamp-y", 18),
+    angle: 6 + handmadeOffset(seed, "stamp-angle", 4),
+    scaleX: 0.78,
+    scaleY: 0.78,
+  }));
+  canvas.getObjects().forEach(refreshTemplateTextMetrics);
+  canvas.discardActiveObject();
+  canvas.requestRenderAll();
+  return mood;
 }
 
 function makePhotoMat(left: number, top: number, width: number, height: number, angle = 0, tone = "#fffdf7") {
@@ -1784,6 +2195,103 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function rgbToHex(red: number, green: number, blue: number) {
+  return `#${[red, green, blue].map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+}
+
+async function analyzeJournalPhoto(photo: MaterialAsset): Promise<JournalPhotoProfile> {
+  const image = await loadHtmlImage(photo.dataUrl);
+  const width = Math.max(1, image.naturalWidth);
+  const height = Math.max(1, image.naturalHeight);
+  const sample = document.createElement("canvas");
+  const sampleWidth = width >= height ? 72 : Math.max(36, Math.round(72 * width / height));
+  const sampleHeight = height > width ? 72 : Math.max(36, Math.round(72 * height / width));
+  sample.width = sampleWidth;
+  sample.height = sampleHeight;
+  const context = sample.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("photo analysis unavailable");
+  context.drawImage(image, 0, 0, sampleWidth, sampleHeight);
+  const pixels = context.getImageData(0, 0, sampleWidth, sampleHeight).data;
+  let brightnessSum = 0;
+  let brightnessSquared = 0;
+  let saturationSum = 0;
+  let warmthSum = 0;
+  let weightedX = 0;
+  let weightedY = 0;
+  let saliencySum = 0;
+  let redSum = 0;
+  let greenSum = 0;
+  let blueSum = 0;
+  let edgeEnergy = 0;
+  let centerEnergy = 0;
+  const pixelCount = sampleWidth * sampleHeight;
+  for (let y = 0; y < sampleHeight; y += 1) {
+    for (let x = 0; x < sampleWidth; x += 1) {
+      const offset = (y * sampleWidth + x) * 4;
+      const red = pixels[offset];
+      const green = pixels[offset + 1];
+      const blue = pixels[offset + 2];
+      const bright = (red * 0.2126 + green * 0.7152 + blue * 0.0722) / 255;
+      const max = Math.max(red, green, blue);
+      const min = Math.min(red, green, blue);
+      const saturation = max === 0 ? 0 : (max - min) / max;
+      const contrastEnergy = Math.abs(bright - 0.53) + saturation * 0.58;
+      const centerPrior = Math.max(0.28, 1 - Math.hypot((x / sampleWidth - 0.5) * 1.15, (y / sampleHeight - 0.5) * 1.05));
+      const saliency = contrastEnergy * (0.56 + centerPrior * 0.44);
+      brightnessSum += bright;
+      brightnessSquared += bright * bright;
+      saturationSum += saturation;
+      warmthSum += (red - blue) / 255;
+      redSum += red;
+      greenSum += green;
+      blueSum += blue;
+      saliencySum += saliency;
+      weightedX += (x + 0.5) / sampleWidth * saliency;
+      weightedY += (y + 0.5) / sampleHeight * saliency;
+      const edge = x < sampleWidth * 0.12 || x > sampleWidth * 0.88 || y < sampleHeight * 0.12 || y > sampleHeight * 0.88;
+      if (edge) edgeEnergy += saliency;
+      else centerEnergy += saliency;
+    }
+  }
+  const brightness = brightnessSum / pixelCount;
+  const saturation = saturationSum / pixelCount;
+  const contrast = Math.sqrt(Math.max(0, brightnessSquared / pixelCount - brightness * brightness));
+  const aspect = width / height;
+  const focusX = saliencySum ? weightedX / saliencySum : 0.5;
+  const focusY = saliencySum ? weightedY / saliencySum : 0.5;
+  const centeredness = Math.max(0, 1 - Math.hypot(focusX - 0.5, focusY - 0.5) * 1.8);
+  const edgeRatio = edgeEnergy / Math.max(0.001, edgeEnergy + centerEnergy);
+  const edgeTouches = edgeRatio > 0.42 ? 2 : edgeRatio > 0.31 ? 1 : 0;
+  const subjectArea = Math.max(0.12, Math.min(0.86, 0.26 + saturation * 0.35 + contrast * 1.65));
+  const shapeBonus = aspect > 0.52 && aspect < 1.5 ? 0.12 : 0;
+  const cutoutScore = Math.max(0, Math.min(1,
+    0.26 + centeredness * 0.28 + saturation * 0.18 + contrast * 0.9 + shapeBonus - edgeTouches * 0.14,
+  ));
+  const average = [redSum / pixelCount, greenSum / pixelCount, blueSum / pixelCount] as const;
+  const light = average.map((value) => Math.min(255, value * 1.08 + 13)) as unknown as [number, number, number];
+  return {
+    id: photo.id,
+    name: photo.name,
+    width,
+    height,
+    aspect,
+    orientation: aspect > 1.12 ? "landscape" : aspect < 0.88 ? "portrait" : "square",
+    brightness,
+    saturation,
+    contrast,
+    warmth: warmthSum / pixelCount,
+    palette: [rgbToHex(...average), rgbToHex(...light)],
+    focus: { x: focusX, y: focusY, confidence: Math.max(0.28, Math.min(0.92, contrast * 3 + saturation * 0.42)) },
+    subjectArea,
+    edgeTouches,
+    cutoutScore,
+  };
+}
+
+async function analyzeJournalPhotos(photos: MaterialAsset[]) {
+  return Promise.all(photos.map(analyzeJournalPhoto));
+}
+
 async function renderCameraCapture(canvas: Canvas, multiplier: number) {
   const source = await loadHtmlImage(canvas.toDataURL({ format: "png", multiplier }));
   const unit = multiplier;
@@ -1941,6 +2449,7 @@ export default function JournalStudio() {
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
   const fabricCanvasRef = useRef<Canvas | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoJournalInputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const pagesRef = useRef<JournalPage[]>(INITIAL_PAGES);
@@ -1978,11 +2487,19 @@ export default function JournalStudio() {
   const [customFonts, setCustomFonts] = useState<SavedFont[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [importQueue, setImportQueue] = useState<MaterialAsset[]>([]);
+  const [isAutoJournalOpen, setIsAutoJournalOpen] = useState(false);
+  const [autoJournalPhotos, setAutoJournalPhotos] = useState<MaterialAsset[]>([]);
+  const [autoJournalMood, setAutoJournalMood] = useState<AutoJournalMoodId>("cream");
+  const [autoJournalTitle, setAutoJournalTitle] = useState(AUTO_JOURNAL_MOODS[0].defaultTitle);
+  const [autoJournalContext, setAutoJournalContext] = useState("");
+  const [autoJournalGenerateCopy, setAutoJournalGenerateCopy] = useState(true);
+  const [autoJournalAllowSticker, setAutoJournalAllowSticker] = useState(true);
+  const [autoJournalStatus, setAutoJournalStatus] = useState("");
+  const [isGeneratingAutoJournal, setIsGeneratingAutoJournal] = useState(false);
   const [isMakingSticker, setIsMakingSticker] = useState(false);
   const [modelProgress, setModelProgress] = useState(0);
   const [stickerOutline, setStickerOutline] = useState(8);
   const [stickerShadow, setStickerShadow] = useState(true);
-  const [realisticExport, setRealisticExport] = useState(true);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [selectionPosition, setSelectionPosition] = useState<{ left: number; top: number } | null>(null);
@@ -2674,6 +3191,63 @@ export default function JournalStudio() {
     fileInputRef.current?.click();
   };
 
+  const openAutoJournal = () => {
+    const canvas = fabricCanvasRef.current;
+    if (canvas) canvas.isDrawingMode = false;
+    setAutoJournalPhotos([]);
+    setAutoJournalMood("cream");
+    setAutoJournalTitle(AUTO_JOURNAL_MOODS[0].defaultTitle);
+    setAutoJournalContext("");
+    setAutoJournalGenerateCopy(true);
+    setAutoJournalAllowSticker(true);
+    setAutoJournalStatus("");
+    setIsAutoJournalOpen(true);
+    setTool("auto-journal");
+  };
+
+  const closeAutoJournal = () => {
+    if (isGeneratingAutoJournal) return;
+    setIsAutoJournalOpen(false);
+    setAutoJournalPhotos([]);
+    setAutoJournalStatus("");
+    setTool("select");
+  };
+
+  const chooseAutoJournalMood = (moodId: AutoJournalMoodId) => {
+    const nextMood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
+    const currentMood = AUTO_JOURNAL_MOODS.find((item) => item.id === autoJournalMood) ?? AUTO_JOURNAL_MOODS[0];
+    setAutoJournalMood(moodId);
+    if (!autoJournalTitle.trim() || autoJournalTitle === currentMood.defaultTitle) setAutoJournalTitle(nextMood.defaultTitle);
+  };
+
+  const handleAutoJournalPhotos = async (event: ChangeEvent<HTMLInputElement>) => {
+    const allImageFiles = Array.from(event.target.files ?? []).filter((file) => file.type.startsWith("image/"));
+    const imageFiles = allImageFiles.slice(0, 6);
+    event.target.value = "";
+    if (imageFiles.length < 3) {
+      showToast("请一次选择 3–6 张照片");
+      return;
+    }
+    try {
+      const selected = await Promise.all(imageFiles.map(async (file, index) => ({
+        id: `auto-journal-${Date.now()}-${index}`,
+        name: file.name,
+        dataUrl: await fileToDataUrl(file),
+        addedAt: Date.now() + index,
+        kind: "photo" as const,
+      })));
+      setAutoJournalPhotos(selected);
+      showToast(allImageFiles.length > 6 ? "已保留前 6 张照片" : `已选择 ${selected.length} 张照片`);
+    } catch {
+      showToast("照片读取失败，请换一组图片重试");
+    }
+  };
+
+  const removeAutoJournalPhoto = (id: string) => {
+    if (isGeneratingAutoJournal) return;
+    setAutoJournalPhotos((photos) => photos.filter((photo) => photo.id !== id));
+  };
+
   const openPhotoReplacement = () => {
     const canvas = fabricCanvasRef.current;
     const active = canvas?.getActiveObject();
@@ -2904,20 +3478,21 @@ export default function JournalStudio() {
     }
   };
 
-  const exportPage = async () => {
+  const exportPage = async (mode: "original" | "realistic") => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
+    const realistic = mode === "realistic";
     try {
-      showToast(realisticExport ? "正在渲染相机拍摄质感…" : "正在生成高清图片…");
-      const dataUrl = realisticExport
+      showToast(realistic ? "正在渲染实拍质感…" : "正在生成高清原图…");
+      const dataUrl = realistic
         ? await renderCameraCapture(canvas, 3)
         : canvas.toDataURL({ format: "png", multiplier: 3 });
       const link = document.createElement("a");
       const title = pagesRef.current.find((page) => page.id === activeIdRef.current)?.title ?? "我的手帐";
-      link.download = `${title}${realisticExport ? "-实拍感" : ""}.png`;
+      link.download = `${title}${realistic ? "-实拍感" : "-原图"}.png`;
       link.href = dataUrl;
       link.click();
-      showToast(realisticExport ? "拟真相机图片已经导出" : "3× 高清图片已经导出");
+      showToast(realistic ? "实拍感图片已经导出" : "3× 高清原图已经导出");
     } catch {
       showToast("导出失败，请稍后重试");
     }
@@ -2935,9 +3510,7 @@ export default function JournalStudio() {
       printWindow.opener = null;
       printWindow.document.write("<!doctype html><html lang=\"zh-CN\"><head><title>拾页 · 正在生成</title></head><body style=\"font-family:sans-serif;padding:32px;color:#5d5147\">正在渲染手帐…</body></html>");
       printWindow.document.close();
-      const dataUrl = realisticExport
-        ? await renderCameraCapture(canvas, 2.4)
-        : canvas.toDataURL({ format: "png", multiplier: 2.4 });
+      const dataUrl = canvas.toDataURL({ format: "png", multiplier: 2.4 });
       printWindow.document.open();
       printWindow.document.write(`<!doctype html><html lang="zh-CN"><head><title>拾页 · 存为 PDF</title><style>@page{size:A4 portrait;margin:12mm}html,body{margin:0;background:#eee8de}body{min-height:100vh;display:grid;place-items:center}img{display:block;max-width:100%;max-height:273mm;box-shadow:0 12px 42px rgba(51,38,29,.14)}@media print{body{background:#fff}img{box-shadow:none}}</style></head><body><img src="${dataUrl}" alt="手帐页面"></body></html>`);
       printWindow.document.close();
@@ -3119,6 +3692,110 @@ export default function JournalStudio() {
     showToast(`已套用「${template.name}」版式`);
   };
 
+  const generateAutoJournal = async () => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || autoJournalPhotos.length < 3 || autoJournalPhotos.length > 6 || isGeneratingAutoJournal) return;
+    if (canvas.getObjects().length > 2 && !window.confirm("一键生成会替换当前页内容。继续吗？")) return;
+    const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === autoJournalMood) ?? AUTO_JOURNAL_MOODS[0];
+    const previousCanvas = serializeCanvas(canvas, paperStyleRef.current);
+    const previousPaper = paperStyleRef.current;
+    setIsGeneratingAutoJournal(true);
+    setAutoJournalStatus("正在理解照片的明暗、色彩与视觉重心…");
+    loadingRef.current = true;
+    canvas.isDrawingMode = false;
+    try {
+      const currentPage = pagesRef.current.find((page) => page.id === activeIdRef.current);
+      const date = currentPage?.date ?? "今天";
+      const profiles = await analyzeJournalPhotos(autoJournalPhotos);
+      const planSeed = `smart-auto:${autoJournalMood}:${date}:${autoJournalPhotos.map((photo) => photo.name).join("|")}`;
+      const fallback = makeLocalJournalPlan(
+        profiles,
+        autoJournalMood,
+        autoJournalTitle,
+        planSeed,
+        autoJournalAllowSticker,
+      );
+      const request: JournalPlanRequest = {
+        mood: autoJournalMood,
+        date,
+        context: autoJournalContext.trim(),
+        titleHint: autoJournalTitle.trim() || mood.defaultTitle,
+        generateCopy: autoJournalGenerateCopy,
+        allowSticker: autoJournalAllowSticker,
+        photos: profiles,
+      };
+      setAutoJournalStatus("正在策划主次关系、文案与版式节奏…");
+      const planned = await requestAiJournalPlan(request, fallback);
+      const generatedStickers = new Map<string, string>();
+      const stickerItem = planned.plan.photos.find((photo) => photo.role === "sticker");
+      const stickerSource = stickerItem ? autoJournalPhotos.find((photo) => photo.id === stickerItem.id) : undefined;
+      if (stickerSource) {
+        setAutoJournalStatus("正在本机识别主体并制作一枚照片贴纸…");
+        try {
+          const stickerDataUrl = await convertAutoJournalSticker(stickerSource, stickerOutline, (progress) => {
+            setModelProgress(Math.round(progress));
+          });
+          generatedStickers.set(stickerSource.id, stickerDataUrl);
+        } catch {
+          planned.plan.photos = planned.plan.photos.map((photo) => (
+            photo.id === stickerSource.id ? { ...photo, role: "detail", size: "small" } : photo
+          ));
+        }
+      }
+      setAutoJournalStatus("正在计算留白、避让碰撞并渲染纸面质感…");
+      await buildAutoJournalPage(canvas, autoJournalPhotos, profiles, planned.plan, generatedStickers, autoJournalMood, date);
+      paperStyleRef.current = mood.paper;
+      setSelectedPaperStyle(mood.paper);
+      const materialIds = new Set(materialsRef.current.map((material) => material.id));
+      const stickerMaterials: MaterialAsset[] = [...generatedStickers].map(([sourceId, dataUrl], index) => {
+        const source = autoJournalPhotos.find((photo) => photo.id === sourceId)!;
+        return {
+          id: `sticker-${sourceId}-auto`,
+          name: `${source.name.replace(/\.[^.]+$/, "")}-智能贴纸.png`,
+          dataUrl,
+          addedAt: Date.now() + index,
+          kind: "sticker",
+          sourceId,
+        };
+      });
+      const newlyAdded = [...stickerMaterials, ...autoJournalPhotos].filter((photo) => !materialIds.has(photo.id));
+      if (newlyAdded.length > 0) {
+        const nextMaterials = [...newlyAdded, ...materialsRef.current];
+        materialsRef.current = nextMaterials;
+        setMaterials(nextMaterials);
+        await writeCollection(MATERIAL_STORE_NAME, nextMaterials);
+      }
+      setSelectedLabel("未选择元素");
+      setSelectedKind(undefined);
+      setSelectionPosition(null);
+      undoStackRef.current = [previousCanvas, serializeCanvas(canvas, mood.paper)];
+      redoStackRef.current = [];
+      updateHistoryState();
+      loadingRef.current = false;
+      await persistCanvas(canvas);
+      setIsAutoJournalOpen(false);
+      setAutoJournalPhotos([]);
+      setAutoJournalStatus("");
+      setTool("select");
+      showToast(planned.source === "ai"
+        ? `AI 已策划 ${autoJournalPhotos.length} 张照片的「${mood.name}」版式`
+        : `已用本地智能排版生成「${mood.name}」`);
+    } catch {
+      await canvas.loadFromJSON(previousCanvas);
+      paperStyleRef.current = previousPaper;
+      setSelectedPaperStyle(previousPaper);
+      applyPaperStyle(canvas, previousPaper);
+      enableRotationControls(canvas);
+      canvas.requestRenderAll();
+      showToast("生成失败，已恢复原页面，请重试");
+    } finally {
+      loadingRef.current = false;
+      setIsGeneratingAutoJournal(false);
+      setAutoJournalStatus("");
+      setModelProgress(0);
+    }
+  };
+
   const toggleLock = () => {
     const canvas = fabricCanvasRef.current;
     const active = canvas?.getActiveObject() as JournalObject | null;
@@ -3258,7 +3935,10 @@ export default function JournalStudio() {
           <span className="save-state"><i />{saveState}</span>
           <button className="quiet-button" type="button" onClick={() => void exportBackup()}>备份全部</button>
           <button className="quiet-button" type="button" onClick={() => void exportPdf()}>存为 PDF</button>
-          <button className="export-button" type="button" onClick={() => void exportPage()} aria-label="导出 3× 高清图片"><span>↗</span> 导出图片</button>
+          <div className="export-choice" aria-label="图片导出方式">
+            <button type="button" onClick={() => void exportPage("original")} aria-label="导出 3× 高清原图" title="导出没有桌面和相机效果的高清原图">原图</button>
+            <button className="export-button" type="button" onClick={() => void exportPage("realistic")} aria-label="导出实拍感图片" title="导出带透视、环境光和桌面阴影的实拍感图片"><span>↗</span> 实拍感</button>
+          </div>
         </div>
       </header>
 
@@ -3344,11 +4024,13 @@ export default function JournalStudio() {
             <button type="button" className={tool === "photo" ? "active" : ""} onClick={openImagePicker}><span>▧</span><small>照片</small></button>
             <button type="button" className={tool === "draw" ? "active" : ""} onClick={(event) => handleToolClick(event, toggleDraw)}><span>〆</span><small>画笔</small></button>
             <button type="button" className={tool === "tape" ? "active" : ""} onClick={(event) => handleToolClick(event, addTape)}><span>▰</span><small>胶带</small></button>
+            <button type="button" className={`auto-journal-tool ${tool === "auto-journal" ? "active" : ""}`} onClick={openAutoJournal} title="选择 3–6 张照片自动生成真人手帐"><span>✦</span><small>一键成页</small></button>
             <button type="button" onClick={() => setPanelTab("templates")}><span>▦</span><small>模板</small></button>
             <button type="button" onClick={openStylePanel}><span>◐</span><small>纸张</small></button>
           </div>
 
           <input ref={fileInputRef} className="visually-hidden" type="file" accept="image/*" multiple onChange={handleImageUpload} />
+          <input ref={autoJournalInputRef} className="visually-hidden" type="file" accept="image/*" multiple onChange={handleAutoJournalPhotos} />
           <input ref={fontInputRef} className="visually-hidden" type="file" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" onChange={handleFontUpload} />
           <input ref={backupInputRef} className="visually-hidden" type="file" accept=".json,application/json" onChange={handleBackupImport} />
 
@@ -3447,6 +4129,7 @@ export default function JournalStudio() {
                 <small>LAYOUT NOTES</small>
                 <h2>从一张好看的纸页开始</h2>
                 <p>十套版式与十种纸张一一对应；每套都有可替换的示例照片和贴纸留白。</p>
+                <button type="button" className="auto-journal-entry" onClick={openAutoJournal}><span>✦</span><b>用 3–6 张照片一键成页</b><small>自动裁图、排版并加入真人手帐质感</small></button>
               </section>
               <section className="panel-section">
                 <div className="section-title"><span>灵感版式</span><small>点击套用</small></div>
@@ -3579,11 +4262,7 @@ export default function JournalStudio() {
                     </button>
                   ))}
                 </div>
-                <label className="camera-export-option">
-                  <input type="checkbox" checked={realisticExport} onChange={(event) => setRealisticExport(event.target.checked)} />
-                  <span><b>拟真相机导出</b><small>加入透视、环境光、桌面阴影、镜头颗粒与轻微失焦</small></span>
-                </label>
-                <p className="panel-help">纸纹由本地画布生成，换页、撤销和导出时都会保留。</p>
+                <p className="panel-help">纸纹由本地画布生成，换页、撤销和导出时都会保留。顶部可分别导出高清原图或带环境效果的实拍感图片。</p>
               </section>
               <section className="panel-section">
                 <div className="section-title"><span>本机数据</span><small>迁移 · 防丢失</small></div>
@@ -3622,6 +4301,87 @@ export default function JournalStudio() {
               <div className="book-dialog-actions">
                 <button type="button" onClick={() => setBookDialogMode(null)}>取消</button>
                 <button type="button" className="primary" onClick={() => void saveBookDialog()}>{bookDialogMode === "new" ? "建立手帐" : "保存修改"}</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {isAutoJournalOpen && (
+        <div className="auto-journal-backdrop" role="presentation">
+          <section className="auto-journal-dialog" role="dialog" aria-modal="true" aria-labelledby="auto-journal-title">
+            <header className="auto-journal-heading">
+              <div>
+                <small>PHOTO TO REAL JOURNAL</small>
+                <h2 id="auto-journal-title">多图一键生成真人手帐</h2>
+                <p>先理解每张照片，再智能决定主图、贴纸、叙事顺序、留白和文案；不再套固定坐标。</p>
+              </div>
+              <button type="button" onClick={closeAutoJournal} disabled={isGeneratingAutoJournal} aria-label="关闭一键成页">×</button>
+            </header>
+
+            <div className="auto-journal-body">
+              <div className="auto-journal-photos">
+                <div className="auto-journal-step"><span>01</span><div><b>选择照片</b><small>一次选择 3–6 张，生成后仍可逐张替换</small></div></div>
+                {autoJournalPhotos.length > 0 ? (
+                  <div className="auto-photo-grid" aria-label={`已选择 ${autoJournalPhotos.length} 张照片`}>
+                    {autoJournalPhotos.map((photo, index) => (
+                      <figure key={photo.id}>
+                        <img src={photo.dataUrl} alt={`待生成照片 ${index + 1}`} />
+                        <figcaption>{String(index + 1).padStart(2, "0")}</figcaption>
+                        <button type="button" onClick={() => removeAutoJournalPhoto(photo.id)} disabled={isGeneratingAutoJournal} aria-label={`移除第 ${index + 1} 张照片`}>×</button>
+                      </figure>
+                    ))}
+                    {autoJournalPhotos.length < 6 && (
+                      <button type="button" className="auto-photo-add" onClick={() => autoJournalInputRef.current?.click()} disabled={isGeneratingAutoJournal}><span>＋</span><small>重选 3–6 张</small></button>
+                    )}
+                  </div>
+                ) : (
+                  <button type="button" className="auto-photo-picker" onClick={() => autoJournalInputRef.current?.click()}>
+                    <span>▧</span><b>选择 3–6 张生活照片</b><small>支持 JPG、PNG、WEBP · 图片只在本机处理</small>
+                  </button>
+                )}
+                <p className={`auto-photo-count ${autoJournalPhotos.length >= 3 ? "ready" : ""}`}><b>{autoJournalPhotos.length}</b> / 6 张{autoJournalPhotos.length > 0 && autoJournalPhotos.length < 3 ? ` · 至少还需要 ${3 - autoJournalPhotos.length} 张` : autoJournalPhotos.length >= 3 ? " · 可以生成" : ""}</p>
+              </div>
+
+              <div className="auto-journal-settings">
+                <div className="auto-journal-step"><span>02</span><div><b>选择氛围</b><small>系统会自动匹配纸张、素材和排版节奏</small></div></div>
+                <div className="auto-mood-grid">
+                  {AUTO_JOURNAL_MOODS.map((mood) => (
+                    <button type="button" key={mood.id} className={`auto-mood-card mood-${mood.id} ${autoJournalMood === mood.id ? "active" : ""}`} onClick={() => chooseAutoJournalMood(mood.id)} disabled={isGeneratingAutoJournal}>
+                      <i style={{ backgroundColor: mood.accent }} />
+                      <span><b>{mood.name}</b><small>{mood.note}</small></span>
+                    </button>
+                  ))}
+                </div>
+
+                <label className="auto-title-field" htmlFor="auto-journal-page-title">
+                  <span>标题线索</span>
+                  <input id="auto-journal-page-title" maxLength={22} value={autoJournalTitle} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalTitle(event.target.value)} placeholder="给这一页取个名字" />
+                </label>
+
+                <label className="auto-context-field" htmlFor="auto-journal-context">
+                  <span>这组照片讲什么 <small>可选，能让文案更准确</small></span>
+                  <textarea id="auto-journal-context" maxLength={160} rows={3} value={autoJournalContext} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalContext(event.target.value)} placeholder="例如：周末在海边散步，傍晚喝了咖啡。留空时只写氛围，不猜照片内容。" />
+                </label>
+
+                <div className="auto-smart-options" aria-label="智能生成选项">
+                  <label>
+                    <input type="checkbox" checked={autoJournalGenerateCopy} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalGenerateCopy(event.target.checked)} />
+                    <span><b>生成简短文案</b><small>根据你的描述写标题与手写短句</small></span>
+                  </label>
+                  <label>
+                    <input type="checkbox" checked={autoJournalAllowSticker} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalAllowSticker(event.target.checked)} />
+                    <span><b>自动制作照片贴纸</b><small>只挑适合的一张，本机抠图</small></span>
+                  </label>
+                </div>
+
+                <div className="auto-generate-summary">
+                  <span>03</span>
+                  <p><b>{isGeneratingAutoJournal ? "正在智能成页" : "生成后可以继续编辑"}</b><small>{autoJournalStatus || "照片、文字、贴纸和胶带都保持独立图层；不满意可撤销。"}</small></p>
+                  <button type="button" onClick={() => void generateAutoJournal()} disabled={autoJournalPhotos.length < 3 || autoJournalPhotos.length > 6 || isGeneratingAutoJournal}>
+                    {isGeneratingAutoJournal ? <><i />{autoJournalAllowSticker ? "智能分析与排版中…" : "智能排版中…"}</> : <>✦ 智能生成真人手帐</>}
+                  </button>
+                </div>
               </div>
             </div>
           </section>
