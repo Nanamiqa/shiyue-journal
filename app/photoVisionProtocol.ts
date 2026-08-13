@@ -13,6 +13,7 @@ export type PhotoVisionAnalysis = {
   scene: string;
   activity: string;
   subjects: string[];
+  details: string[];
   moodTags: string[];
   visibleText: string[];
   peopleCount: number;
@@ -102,6 +103,7 @@ export function isPhotoVisionAnalysis(value: unknown): value is PhotoVisionAnaly
     typeof item.scene === "string" && item.scene.length <= 24 &&
     typeof item.activity === "string" && item.activity.length <= 36 &&
     Array.isArray(item.subjects) && item.subjects.length <= 6 && item.subjects.every((entry) => typeof entry === "string" && entry.length <= 24) &&
+    Array.isArray(item.details) && item.details.length <= 5 && item.details.every((entry) => typeof entry === "string" && entry.length <= 36) &&
     Array.isArray(item.moodTags) && item.moodTags.length <= 5 && item.moodTags.every((entry) => typeof entry === "string" && entry.length <= 16) &&
     Array.isArray(item.visibleText) && item.visibleText.length <= 4 && item.visibleText.every((entry) => typeof entry === "string" && entry.length <= 40) &&
     Number.isInteger(item.peopleCount) && finiteInRange(item.peopleCount, 0, 20) &&
@@ -149,6 +151,7 @@ export function normalizePhotoVisionResponse(value: unknown, photoIds: string[])
       scene: compactText(raw.scene, "生活场景", 24),
       activity: compactText(raw.activity, "", 36),
       subjects: textList(raw.subjects, 6, 24),
+      details: textList(raw.details, 5, 36),
       moodTags: textList(raw.moodTags, 5, 16),
       visibleText: textList(raw.visibleText, 4, 40),
       peopleCount: Number.isInteger(raw.peopleCount)

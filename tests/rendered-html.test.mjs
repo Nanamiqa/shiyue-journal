@@ -63,12 +63,17 @@ test("bundles the realistic journal templates and material atlases", async () =>
   assert.match(source, /fitFabricObjectWithinPage/);
   assert.match(source, /requestPhotoVision/);
   assert.match(source, /mergeVisionAnalysis/);
+  assert.match(source, /compileJournalCaptionLayouts/);
+  assert.match(source, /captionPlacement/);
+  assert.match(source, /wrapJournalCopy/);
   assert.match(source, /理解照片内容（Qwen）/);
 
   const planner = await readFile(new URL("../app/api/journal-plan/route.ts", import.meta.url), "utf8");
   assert.match(planner, /DEEPSEEK_API_KEY/);
   assert.match(planner, /response_format/);
   assert.match(planner, /json_object/);
+  assert.match(planner, /captionPlacement/);
+  assert.match(planner, /每张照片的 caption 必须只结合该照片自己的/);
 
   const vision = await readFile(new URL("../app/api/photo-vision/route.ts", import.meta.url), "utf8");
   assert.match(vision, /DASHSCOPE_API_KEY/);

@@ -32,6 +32,7 @@ export type JournalPhotoRegion =
   | "bottom-right";
 export type JournalPhotoSize = "large" | "medium" | "small";
 export type JournalPhotoTreatment = "warm" | "cool" | "neutral";
+export type JournalCaptionPlacement = "auto" | "above" | "below" | "left" | "right";
 
 export type JournalLayoutPhoto = {
   id: string;
@@ -40,6 +41,7 @@ export type JournalLayoutPhoto = {
   size: JournalPhotoSize;
   treatment: JournalPhotoTreatment;
   caption: string;
+  captionPlacement?: JournalCaptionPlacement;
   anchorTo?: string;
 };
 
@@ -75,6 +77,7 @@ const regions = new Set<JournalPhotoRegion>([
 ]);
 const sizes = new Set<JournalPhotoSize>(["large", "medium", "small"]);
 const treatments = new Set<JournalPhotoTreatment>(["warm", "cool", "neutral"]);
+const captionPlacements = new Set<JournalCaptionPlacement>(["auto", "above", "below", "left", "right"]);
 const styles = new Set<JournalLayoutPlan["layoutStyle"]>(["asymmetric", "airy", "story", "collage"]);
 
 function finiteInRange(value: unknown, min: number, max: number) {
@@ -121,7 +124,10 @@ export function normalizeJournalPlan(
       region: regions.has(photo.region as JournalPhotoRegion) ? photo.region as JournalPhotoRegion : "center",
       size: sizes.has(photo.size as JournalPhotoSize) ? photo.size as JournalPhotoSize : role === "hero" ? "large" : "medium",
       treatment: treatments.has(photo.treatment as JournalPhotoTreatment) ? photo.treatment as JournalPhotoTreatment : "neutral",
-      caption: text(photo.caption, "", 18),
+      caption: request.generateCopy ? text(photo.caption, "", 72) : "",
+      captionPlacement: captionPlacements.has(photo.captionPlacement as JournalCaptionPlacement)
+        ? photo.captionPlacement as JournalCaptionPlacement
+        : "auto",
       anchorTo: typeof photo.anchorTo === "string" && knownIds.has(photo.anchorTo) && photo.anchorTo !== photo.id
         ? photo.anchorTo
         : undefined,
@@ -161,7 +167,7 @@ export function normalizeJournalPlan(
     title: request.generateCopy ? text(raw.title, fallback.title, 22) : fallback.title,
     subtitle: request.generateCopy ? text(raw.subtitle, fallback.subtitle, 42).toUpperCase() : fallback.subtitle,
     notes: request.generateCopy
-      ? [text(rawNotes[0], fallback.notes[0], 38), text(rawNotes[1], fallback.notes[1], 38)]
+      ? [text(rawNotes[0], fallback.notes[0], 72), text(rawNotes[1], fallback.notes[1], 72)]
       : fallback.notes,
     photos: normalized.slice(0, request.photos.length),
     decorationDensity: raw.decorationDensity === "medium" ? "medium" : "light",

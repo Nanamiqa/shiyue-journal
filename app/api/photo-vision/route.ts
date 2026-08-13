@@ -18,6 +18,7 @@ JSON 格式必须严格为：
     "scene": "不超过12字的场景，如室内桌面、街道、公园",
     "activity": "不超过18字的可见活动；没有则为空",
     "subjects": ["最多6个可见主体"],
+    "details": ["最多5条适合写进手帐的客观细节，如光线、颜色、小物、姿态、天气痕迹；每条不超过18字"],
     "moodTags": ["最多5个视觉氛围词"],
     "visibleText": ["最多4段清晰可辨的原图文字"],
     "peopleCount": 0,
@@ -29,7 +30,7 @@ JSON 格式必须严格为：
   }]
 }
 
-每张输入图片必须且只能返回一次；没有合适抠图主体时 stickerSubjects 返回空数组。只输出 JSON。`;
+每张输入图片必须且只能返回一次。details 要具体区分照片，不能只写“温馨、日常、好看”等空泛评价；没有合适抠图主体时 stickerSubjects 返回空数组。只输出 JSON。`;
 
 function sameOrigin(request: Request) {
   const origin = request.headers.get("origin");

@@ -162,6 +162,19 @@ type AutoJournalFrame = {
   tone: "warm" | "cool" | "neutral";
   role: JournalLayoutPhoto["role"];
   caption: string;
+  captionPlacement: NonNullable<JournalLayoutPhoto["captionPlacement"]>;
+};
+
+type AutoJournalCaptionLayout = {
+  frameId: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  lines: string[];
+  placement: NonNullable<JournalLayoutPhoto["captionPlacement"]>;
+  angle: number;
 };
 
 type AutoJournalCandidate = {
@@ -1221,6 +1234,7 @@ function makeLocalJournalPlan(
   title: string,
   seed: string,
   allowSticker: boolean,
+  generateCopy = true,
 ): JournalLayoutPlan {
   const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
   const hero = [...profiles].sort((a, b) => (
@@ -1241,12 +1255,23 @@ function makeLocalJournalPlan(
   const ordered = [hero, ...profiles.filter((photo) => photo.id !== hero.id).sort((a, b) => (
     Math.abs(b.aspect - 1) - Math.abs(a.aspect - 1) + handmadeOffset(seed, `order:${a.id}`, 0.2)
   ))];
+  const localCaption = (profile: JournalPhotoProfile, role: JournalLayoutPhoto["role"]) => {
+    if (!generateCopy) return "";
+    const semantic = profile.semantic;
+    if (!semantic) return "";
+    const detail = semantic.details[0] ?? semantic.activity ?? semantic.subjects.slice(0, 2).join("和");
+    const atmosphere = semantic.moodTags[0] ?? (semantic.timeOfDay === "evening" ? "傍晚" : semantic.timeOfDay === "morning" ? "清晨" : "今天");
+    if (!detail) return semantic.summary.slice(0, role === "hero" ? 42 : 28);
+    return role === "hero"
+      ? `${detail}，${atmosphere}的光把这一刻留得很轻。`
+      : `${detail}，也被收进了今天。`;
+  };
   return {
     version: 1,
     layoutStyle: profiles.length <= 3 ? "airy" : seededUnit(`${seed}:style`) > 0.52 ? "story" : "asymmetric",
     title: title.trim() || mood.defaultTitle,
     subtitle: mood.subtitle,
-    notes: mood.handwriting.split("\n").slice(0, 2) as [string, string],
+    notes: generateCopy ? mood.handwriting.split("\n").slice(0, 2) as [string, string] : ["", ""],
     photos: ordered.map((profile, index) => {
       const isHero = profile.id === hero.id;
       const isSticker = profile.id === sticker?.id;
@@ -1256,7 +1281,8 @@ function makeLocalJournalPlan(
         region: isSticker ? (index % 2 ? "middle-right" : "bottom-left") : sequence[index % sequence.length],
         size: isHero ? "large" : isSticker || index > 3 ? "small" : "medium",
         treatment: profile.warmth > 0.04 ? "warm" : profile.warmth < -0.04 ? "cool" : "neutral",
-        caption: "",
+        caption: localCaption(profile, isHero ? "hero" : isSticker ? "sticker" : index === ordered.length - 1 ? "detail" : "support"),
+        captionPlacement: "auto",
         anchorTo: isSticker ? hero.id : undefined,
       } satisfies JournalLayoutPhoto;
     }),
@@ -1272,16 +1298,27 @@ function makeJournalPlanVariants(
   seed: string,
   allowSticker: boolean,
   source: "ai" | "local",
+  generateCopy = true,
 ): AutoJournalCandidate[] {
-  const airy = makeLocalJournalPlan(profiles, moodId, title, `${seed}:airy`, allowSticker);
-  const story = makeLocalJournalPlan(profiles, moodId, title, `${seed}:story`, allowSticker);
-  const collage = makeLocalJournalPlan(profiles, moodId, title, `${seed}:collage`, allowSticker);
+  const airy = makeLocalJournalPlan(profiles, moodId, title, `${seed}:airy`, allowSticker, generateCopy);
+  const story = makeLocalJournalPlan(profiles, moodId, title, `${seed}:story`, allowSticker, generateCopy);
+  const collage = makeLocalJournalPlan(profiles, moodId, title, `${seed}:collage`, allowSticker, generateCopy);
   airy.layoutStyle = "airy";
   airy.decorationDensity = "light";
   story.layoutStyle = "story";
   story.decorationDensity = "medium";
   collage.layoutStyle = "collage";
   collage.decorationDensity = "medium";
+  const copyByPhoto = new Map(preferred.photos.map((photo) => [photo.id, {
+    caption: photo.caption,
+    captionPlacement: photo.captionPlacement,
+  }]));
+  [airy, story, collage].forEach((plan) => {
+    plan.title = preferred.title;
+    plan.subtitle = preferred.subtitle;
+    plan.notes = preferred.notes;
+    plan.photos = plan.photos.map((photo) => ({ ...photo, ...copyByPhoto.get(photo.id) }));
+  });
   const candidates = [
     { id: "recommended", name: "智能推荐", note: "主次清晰，照片与留白更均衡", plan: preferred, source },
     { id: "airy", name: "轻盈留白", note: "画面更松弛，适合安静日常", plan: airy, source: "local" as const },
@@ -1328,10 +1365,107 @@ function frameSizeForPhoto(photo: JournalLayoutPhoto, profile: JournalPhotoProfi
   return { width, height };
 }
 
-function overlapArea(a: AutoJournalFrame, b: AutoJournalFrame) {
+function overlapArea(
+  a: { left: number; top: number; width: number; height: number },
+  b: { left: number; top: number; width: number; height: number },
+) {
   const overlapWidth = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
   const overlapHeight = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
   return overlapWidth * overlapHeight;
+}
+
+function paddedLayoutRect(rect: { left: number; top: number; width: number; height: number }, padding: number) {
+  return {
+    left: rect.left - padding,
+    top: rect.top - padding,
+    width: rect.width + padding * 2,
+    height: rect.height + padding * 2,
+  };
+}
+
+function wrapJournalCopy(value: string, maxCharacters: number) {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return [];
+  const lines: string[] = [];
+  let current = "";
+  for (const character of [...text]) {
+    current += character;
+    const punctuationBreak = /[，。！？；、,.!?;]/.test(character) && current.length >= Math.ceil(maxCharacters * 0.58);
+    if (current.length >= maxCharacters || punctuationBreak) {
+      lines.push(current.trim());
+      current = "";
+    }
+  }
+  if (current.trim()) lines.push(current.trim());
+  return lines;
+}
+
+function compileJournalCaptionLayouts(frames: AutoJournalFrame[], seed: string) {
+  const safe = { left: 42, right: PAGE_WIDTH - 42, top: 122, bottom: 638 };
+  const roleOrder: Record<JournalLayoutPhoto["role"], number> = { hero: 0, support: 1, detail: 2, sticker: 3 };
+  const captionFrames = [...frames]
+    .filter((frame) => frame.caption.trim())
+    .sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
+  const occupiedPhotos = frames.map((frame) => paddedLayoutRect(frame, frame.role === "sticker" ? 5 : 11));
+  const occupiedCaptions: AutoJournalCaptionLayout[] = [];
+  const placements: Array<Exclude<AutoJournalCaptionLayout["placement"], "auto">> = ["below", "right", "above", "left"];
+
+  for (const frame of captionFrames) {
+    const preferred = frame.captionPlacement === "auto" ? undefined : frame.captionPlacement;
+    const fontSize = frame.role === "hero" ? 11.4 : frame.role === "support" ? 10.4 : frame.role === "detail" ? 9.8 : 9.2;
+    let best: AutoJournalCaptionLayout | undefined;
+    let bestPenalty = Number.POSITIVE_INFINITY;
+
+    for (const placement of placements) {
+      const horizontal = placement === "above" || placement === "below";
+      const width = horizontal
+        ? Math.max(126, Math.min(frame.role === "hero" ? 198 : 174, frame.width + 24))
+        : frame.role === "hero" ? 146 : 124;
+      const charactersPerLine = Math.max(9, Math.floor(width / (fontSize * 0.96)));
+      const lines = wrapJournalCopy(frame.caption, charactersPerLine);
+      const height = Math.max(18, lines.length * fontSize * 1.52 + 3);
+      const alignments = horizontal ? [-0.08, 0.36, 0.72] : [-0.1, 0.34, 0.68];
+
+      for (const alignment of alignments) {
+        const rawLeft = placement === "left"
+          ? frame.left - width - 13
+          : placement === "right"
+            ? frame.left + frame.width + 13
+            : frame.left + (frame.width - width) * alignment;
+        const rawTop = placement === "above"
+          ? frame.top - height - 11
+          : placement === "below"
+            ? frame.top + frame.height + 10
+            : frame.top + (frame.height - height) * alignment;
+        const left = Math.max(safe.left, Math.min(safe.right - width, rawLeft));
+        const top = Math.max(safe.top, Math.min(safe.bottom - height, rawTop));
+        const candidate: AutoJournalCaptionLayout = {
+          frameId: frame.id,
+          left,
+          top,
+          width,
+          height,
+          fontSize,
+          lines,
+          placement,
+          angle: frame.angle * 0.22 + handmadeOffset(seed, `caption:${frame.id}:${placement}:${alignment}`, 0.62),
+        };
+        const photoOverlap = occupiedPhotos.reduce((sum, photo) => sum + overlapArea(candidate, photo), 0);
+        const captionOverlap = occupiedCaptions.reduce((sum, caption) => sum + overlapArea(candidate, paddedLayoutRect(caption, 5)), 0);
+        const movedDistance = Math.abs(left - rawLeft) + Math.abs(top - rawTop);
+        const preferencePenalty = preferred && placement !== preferred ? 520 : 0;
+        const sideVarietyPenalty = occupiedCaptions.filter((caption) => caption.placement === placement).length * 90;
+        const penalty = photoOverlap * 12 + captionOverlap * 16 + movedDistance * 2.2 + preferencePenalty + sideVarietyPenalty
+          + seededUnit(`${seed}:caption-tie:${frame.id}:${placement}:${alignment}`) * 16;
+        if (penalty < bestPenalty) {
+          bestPenalty = penalty;
+          best = candidate;
+        }
+      }
+    }
+    if (best) occupiedCaptions.push(best);
+  }
+  return occupiedCaptions;
 }
 
 function rotatedFrameBounds(frame: AutoJournalFrame, padding = 0) {
@@ -1421,6 +1555,7 @@ function compileJournalFrames(
         tone: item.treatment,
         role: item.role,
         caption: item.caption,
+        captionPlacement: item.captionPlacement ?? "auto",
       }, safe);
       const overlap = frames.reduce((sum, frame) => {
         const allowed = item.role === "sticker" ? size.width * size.height * 0.26 : 0;
@@ -1441,7 +1576,7 @@ function compileJournalFrames(
 
 async function requestAiJournalPlan(request: JournalPlanRequest, fallback: JournalLayoutPlan) {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 20_000);
+  const timeout = window.setTimeout(() => controller.abort(), 32_000);
   try {
     const response = await fetch("/api/journal-plan", {
       method: "POST",
@@ -1505,6 +1640,7 @@ async function buildAutoJournalPage(
       top: placedFrames[index].top + shift.y,
     };
   });
+  const captionLayouts = compileJournalCaptionLayouts(placedFrames, seed);
   const framedPhotos = placedFrames.filter((frame) => frame.role !== "sticker" || !generatedStickers.has(frame.id));
   const mats = framedPhotos.map((frame, index) => makePhotoMat(
     frame.left - 8 + handmadeOffset(seed, `mat:${index}:left`, 0.8),
@@ -1561,6 +1697,9 @@ async function buildAutoJournalPage(
       templateScannedMaterial("peachTape", tapeOneLeft, tapeOneTop, 116, 29, 4 + handmadeOffset(seed, "tape-a", 3), "tape", 0.78),
       templateScannedMaterial("sageTape", tapeTwoLeft, tapeTwoTop, 114, 28, -4 + handmadeOffset(seed, "tape-b", 3), "tape", 0.74),
     ]);
+  const narrativeLines = plan.notes
+    .flatMap((note) => wrapJournalCopy(note, photoCount <= 3 ? 30 : 34))
+    .slice(0, 4);
 
   canvas.clear();
   applyPaperStyle(canvas, mood.paper);
@@ -1584,27 +1723,43 @@ async function buildAutoJournalPage(
     }),
     templateText(plan.subtitle || mood.subtitle, { left: 51, top: 91, width: 360, fontFamily: TEMPLATE_SANS_FONT, fontSize: 7, fontWeight: 700, fill: mood.accent, charSpacing: 105 }),
     templateText(date, { left: 432, top: 52, width: 132, fontFamily: TEMPLATE_SANS_FONT, fontSize: 9, fontWeight: 700, fill: mood.accent, textAlign: "right", charSpacing: 42 }),
-    ...templateHandwrittenLines(plan.notes.join("\n"), {
+    ...templateHandwrittenLines(narrativeLines.join("\n"), {
       left: photoCount <= 3 ? 69 : 72,
-      top: photoCount <= 3 ? 640 : 665,
+      top: photoCount <= 3 ? 655 : 674,
       width: 430,
-      fontSize: photoCount <= 3 ? 17 : 15,
-      lineHeight: 1.7,
+      fontSize: photoCount <= 3 ? 14.2 : 12.5,
+      lineHeight: 1.54,
       fill: mood.id === "cool" ? "#52595b" : mood.id === "travel" ? "#4f3828" : "#5d514a",
       angle: -0.6 + handmadeOffset(seed, "hand-angle", 0.3),
     }, `${seed}:handwriting`),
     templateText(`${String(photoCount).padStart(2, "0")} SCENES · MADE FROM YOUR PHOTOS`, { left: 72, top: 754, width: 455, fontFamily: "Georgia, serif", fontSize: 7, fontStyle: "italic", fill: mood.accent, charSpacing: 52 }),
   );
-  placedFrames.filter((frame) => frame.caption).forEach((frame, index) => {
-    canvas.add(templateText(frame.caption, {
-      left: Math.max(42, Math.min(PAGE_WIDTH - 150, frame.left + 8)),
-      top: Math.min(PAGE_HEIGHT - 154, frame.top + frame.height + 7),
-      width: 142,
+  captionLayouts.forEach((caption) => {
+    const frame = placedFrames.find((item) => item.id === caption.frameId);
+    if (frame) {
+      const connector = caption.placement === "above"
+        ? [caption.left + caption.width * 0.34, caption.top + caption.height + 2, caption.left + caption.width * 0.34, frame.top - 3]
+        : caption.placement === "below"
+          ? [caption.left + caption.width * 0.34, frame.top + frame.height + 3, caption.left + caption.width * 0.34, caption.top - 2]
+          : caption.placement === "left"
+            ? [caption.left + caption.width + 2, caption.top + caption.height * 0.42, frame.left - 3, caption.top + caption.height * 0.42]
+            : [frame.left + frame.width + 3, caption.top + caption.height * 0.42, caption.left - 2, caption.top + caption.height * 0.42];
+      canvas.add(decorateObject(new Line(connector, {
+        stroke: mood.id === "cool" ? "rgba(101,113,120,.38)" : "rgba(113,96,86,.34)",
+        strokeWidth: 0.8,
+        strokeDashArray: [1.5, 3.5],
+      }), "decor"));
+    }
+    canvas.add(...templateHandwrittenLines(caption.lines.join("\n"), {
+      left: caption.left,
+      top: caption.top,
+      width: caption.width,
       fontFamily: TEMPLATE_HAND_FONT,
-      fontSize: 10,
-      fill: mood.id === "cool" ? "#657178" : "#716056",
-      angle: frame.angle + handmadeOffset(seed, `caption:${index}`, 0.6),
-    }));
+      fontSize: caption.fontSize,
+      lineHeight: 1.46,
+      fill: mood.id === "cool" ? "#657178" : mood.id === "travel" ? "#624934" : "#716056",
+      angle: caption.angle,
+    }, `${seed}:photo-caption:${caption.frameId}:${caption.placement}`));
   });
   if (mood.id === "travel") canvas.add(makePressedSprig(
     seededUnit(`${seed}:sprig-side`) > 0.5 ? 518 : 38,
@@ -4109,7 +4264,7 @@ export default function JournalStudio() {
       let profiles = await analyzeJournalPhotos(autoJournalPhotos);
       let visionSource: "qwen" | "local" = "local";
       if (autoJournalUseVision) {
-        setAutoJournalStatus("正在压缩照片并识别场景、主体与裁图焦点…");
+        setAutoJournalStatus("正在识别场景、动作、画面细节与裁图焦点…");
         const visionResult = await requestPhotoVision(autoJournalPhotos);
         visionSource = visionResult.source;
         profiles = mergeVisionAnalysis(profiles, visionResult.analyses);
@@ -4126,6 +4281,7 @@ export default function JournalStudio() {
         autoJournalTitle,
         planSeed,
         autoJournalAllowSticker,
+        autoJournalGenerateCopy,
       );
       const request: JournalPlanRequest = {
         mood: autoJournalMood,
@@ -4136,7 +4292,7 @@ export default function JournalStudio() {
         allowSticker: autoJournalAllowSticker,
         photos: profiles,
       };
-      setAutoJournalStatus("正在策划主次关系、文案与版式节奏…");
+      setAutoJournalStatus("正在为每张照片写对应文案并计算版式节奏…");
       const planned = await requestAiJournalPlan(request, fallback);
       autoJournalProfilesRef.current = profiles;
       autoJournalPreviousRef.current = { canvas: serializeCanvas(canvas, paperStyleRef.current), paper: paperStyleRef.current };
@@ -4148,6 +4304,7 @@ export default function JournalStudio() {
         planSeed,
         autoJournalAllowSticker,
         planned.source,
+        autoJournalGenerateCopy,
       ));
       setSelectedCandidateId("recommended");
       setAutoJournalStatus("");
@@ -4822,7 +4979,7 @@ export default function JournalStudio() {
               <div>
                 <small>PHOTO TO REAL JOURNAL</small>
                 <h2 id="auto-journal-title">多图一键生成真人手帐</h2>
-                <p>先理解每张照片，再智能决定主图、贴纸、叙事顺序、留白和文案；不再套固定坐标。</p>
+                <p>先理解每张照片，再智能决定主图、贴纸、叙事顺序、留白与逐图文案；文字会跟随对应照片灵活避让。</p>
               </div>
               <button type="button" onClick={closeAutoJournal} disabled={isGeneratingAutoJournal} aria-label="关闭一键成页">×</button>
             </header>
@@ -4881,7 +5038,7 @@ export default function JournalStudio() {
                 <div className="auto-smart-options" aria-label="智能生成选项">
                   <label>
                     <input type="checkbox" checked={autoJournalGenerateCopy} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalGenerateCopy(event.target.checked)} />
-                    <span><b>生成简短文案</b><small>根据你的描述写标题与手写短句</small></span>
+                    <span><b>生成逐图文案</b><small>结合视觉理解，为每张照片写对应内容并串成整页叙事</small></span>
                   </label>
                   <label>
                     <input type="checkbox" checked={autoJournalAllowSticker} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalAllowSticker(event.target.checked)} />
