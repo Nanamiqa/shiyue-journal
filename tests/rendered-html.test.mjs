@@ -61,16 +61,58 @@ test("bundles the realistic journal templates and material atlases", async () =>
   assert.match(source, /originX: "center"/);
   assert.match(source, /left: frame\.left \+ frame\.width \/ 2/);
   assert.match(source, /fitFabricObjectWithinPage/);
+  assert.match(source, /requestPhotoVision/);
+  assert.match(source, /mergeVisionAnalysis/);
+  assert.match(source, /理解照片内容（Qwen）/);
 
   const planner = await readFile(new URL("../app/api/journal-plan/route.ts", import.meta.url), "utf8");
   assert.match(planner, /DEEPSEEK_API_KEY/);
   assert.match(planner, /response_format/);
   assert.match(planner, /json_object/);
 
+  const vision = await readFile(new URL("../app/api/photo-vision/route.ts", import.meta.url), "utf8");
+  assert.match(vision, /DASHSCOPE_API_KEY/);
+  assert.match(vision, /qwen3-vl-flash/);
+  assert.match(vision, /image_url/);
+  assert.match(vision, /json_object/);
+
   const photoSheet = await stat(new URL("../public/journal-life-contact-sheet.png", import.meta.url));
   const materialAtlas = await stat(new URL("../public/journal-material-atlas.png", import.meta.url));
   assert.ok(photoSheet.size > 100_000);
   assert.ok(materialAtlas.size > 100_000);
+});
+
+test("keeps the Qwen vision key on the server and validates compressed photos", async () => {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("vision-test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  const photos = ["one", "two", "three"].map((id) => ({
+    id,
+    imageDataUrl: "data:image/jpeg;base64,/9j/2Q==",
+  }));
+  const response = await worker.fetch(
+    new Request("http://localhost/api/photo-vision", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: JSON.stringify({ photos }),
+    }),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { code: "VISION_NOT_CONFIGURED" });
+
+  const invalidResponse = await worker.fetch(
+    new Request("http://localhost/api/photo-vision", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: JSON.stringify({ photos: photos.slice(0, 2) }),
+    }),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(invalidResponse.status, 400);
+  assert.deepEqual(await invalidResponse.json(), { error: "待识别照片无效" });
 });
 
 test("keeps the smart planner key on the server and falls back when it is absent", async () => {

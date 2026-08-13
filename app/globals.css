@@ -2276,6 +2276,37 @@ select:focus-visible {
   cursor: pointer;
 }
 
+.auto-photo-insight {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  max-width: calc(100% - 38px);
+  padding: 4px 6px 3px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, rgba(47,39,35,.79), rgba(47,39,35,.61));
+  color: #fffaf4;
+  line-height: 1.2;
+  text-align: right;
+}
+
+.auto-photo-insight b,
+.auto-photo-insight small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-photo-insight b {
+  font-size: 7px;
+}
+
+.auto-photo-insight small {
+  margin-top: 2px;
+  color: rgba(255,250,244,.82);
+  font-size: 5.5px;
+}
+
 .auto-photo-add {
   display: grid;
   place-items: center;
@@ -2454,6 +2485,10 @@ select:focus-visible {
   cursor: pointer;
 }
 
+.auto-smart-options > .auto-vision-option {
+  grid-column: 1 / -1;
+}
+
 .auto-smart-options input {
   width: 14px;
   height: 14px;
@@ -2463,6 +2498,17 @@ select:focus-visible {
 .auto-smart-options b,
 .auto-smart-options small {
   display: block;
+}
+
+.auto-vision-state {
+  margin: 8px 2px 0;
+  color: #927c70;
+  font-size: 7px;
+  line-height: 1.45;
+}
+
+.auto-vision-state.qwen {
+  color: #61765e;
 }
 
 .auto-smart-options b {

@@ -34,6 +34,10 @@ import {
   type JournalPhotoRegion,
   type JournalPlanRequest,
 } from "./autoJournalProtocol";
+import {
+  normalizePhotoVisionResponse,
+  type PhotoVisionAnalysis,
+} from "./photoVisionProtocol";
 
 const PAGE_WIDTH = 620;
 const PAGE_HEIGHT = 820;
@@ -1123,7 +1127,12 @@ async function templateScannedMaterial(
   }
 }
 
-async function autoJournalPhotoFrame(source: string, frame: AutoJournalFrame, seed: string) {
+async function autoJournalPhotoFrame(
+  source: string,
+  frame: AutoJournalFrame,
+  seed: string,
+  focus: JournalPhotoProfile["focus"] = { x: 0.5, y: 0.5, confidence: 0 },
+) {
   try {
     const image = await FabricImage.fromURL(source);
     const sourceWidth = image.width || 1;
@@ -1132,10 +1141,13 @@ async function autoJournalPhotoFrame(source: string, frame: AutoJournalFrame, se
     const frameRatio = frame.width / frame.height;
     const cropWidth = sourceRatio > frameRatio ? sourceHeight * frameRatio : sourceWidth;
     const cropHeight = sourceRatio > frameRatio ? sourceHeight : sourceWidth / frameRatio;
-    const horizontalBias = handmadeOffset(seed, "focus-x", Math.max(0, sourceWidth - cropWidth) * 0.18);
-    const verticalBias = handmadeOffset(seed, "focus-y", Math.max(0, sourceHeight - cropHeight) * 0.14);
-    const cropX = Math.max(0, Math.min(sourceWidth - cropWidth, (sourceWidth - cropWidth) / 2 + horizontalBias));
-    const cropY = Math.max(0, Math.min(sourceHeight - cropHeight, (sourceHeight - cropHeight) / 2 + verticalBias));
+    const focusStrength = Math.max(0, Math.min(1, focus.confidence));
+    const targetX = sourceWidth * (0.5 + (focus.x - 0.5) * focusStrength);
+    const targetY = sourceHeight * (0.5 + (focus.y - 0.5) * focusStrength);
+    const horizontalBias = handmadeOffset(seed, "focus-x", Math.max(0, sourceWidth - cropWidth) * 0.07);
+    const verticalBias = handmadeOffset(seed, "focus-y", Math.max(0, sourceHeight - cropHeight) * 0.06);
+    const cropX = Math.max(0, Math.min(sourceWidth - cropWidth, targetX - cropWidth / 2 + horizontalBias));
+    const cropY = Math.max(0, Math.min(sourceHeight - cropHeight, targetY - cropHeight / 2 + verticalBias));
     image.set({
       left: frame.left + frame.width / 2,
       top: frame.top + frame.height / 2,
@@ -1470,6 +1482,7 @@ async function buildAutoJournalPage(
   const placedFrames = (plannedFrames ?? compileJournalFrames(plan, profiles, journalPlanSeed(plan)))
     .map((frame) => clampRotatedFrame(frame, { left: 40, right: PAGE_WIDTH - 40, top: 132, bottom: PAGE_HEIGHT - 170 }));
   const photoById = new Map(photos.map((photo) => [photo.id, photo]));
+  const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   await Promise.allSettled([
     document.fonts.load('300 16px "LXGW WenKai"', "今天慢慢收好"),
     document.fonts.load('400 16px "Ma Shan Zheng"', "今日的小小欢喜"),
@@ -1481,7 +1494,7 @@ async function buildAutoJournalPage(
     const sticker = generatedStickers.get(frame.id);
     return frame.role === "sticker" && sticker
       ? autoJournalSticker(sticker, frame)
-      : autoJournalPhotoFrame(photo.dataUrl, frame, `${seed}:frame:${index}`);
+      : autoJournalPhotoFrame(photo.dataUrl, frame, `${seed}:frame:${index}`, profileById.get(frame.id)?.focus);
   }));
   photoObjects.forEach((object, index) => {
     const shift = fitFabricObjectWithinPage(object);
@@ -2438,6 +2451,80 @@ async function analyzeJournalPhotos(photos: MaterialAsset[]) {
   return Promise.all(photos.map(analyzeJournalPhoto));
 }
 
+async function compressPhotoForVision(photo: MaterialAsset) {
+  const image = await loadHtmlImage(photo.dataUrl);
+  const maxEdge = 768;
+  const longestEdge = Math.max(image.naturalWidth, image.naturalHeight, 1);
+  const scale = Math.min(1, maxEdge / longestEdge);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("vision canvas unavailable");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return { id: photo.id, imageDataUrl: canvas.toDataURL("image/jpeg", 0.78) };
+}
+
+async function requestPhotoVision(photos: MaterialAsset[]) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 40_000);
+  try {
+    const compressedPhotos = await Promise.all(photos.map(compressPhotoForVision));
+    const response = await fetch("/api/photo-vision", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photos: compressedPhotos }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return {
+        analyses: [] as PhotoVisionAnalysis[],
+        source: "local" as const,
+        reason: response.status === 503 ? "not-configured" as const : "unavailable" as const,
+      };
+    }
+    const payload = await response.json() as { analyses?: unknown };
+    const analyses = normalizePhotoVisionResponse(
+      { photos: payload.analyses },
+      photos.map((photo) => photo.id),
+    );
+    return analyses.length
+      ? { analyses, source: "qwen" as const }
+      : { analyses: [], source: "local" as const, reason: "unavailable" as const };
+  } catch {
+    return { analyses: [] as PhotoVisionAnalysis[], source: "local" as const, reason: "unavailable" as const };
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+function mergeVisionAnalysis(profiles: JournalPhotoProfile[], analyses: PhotoVisionAnalysis[]) {
+  const analysisById = new Map(analyses.map((analysis) => [analysis.id, analysis]));
+  return profiles.map((profile) => {
+    const semantic = analysisById.get(profile.id);
+    if (!semantic) return profile;
+    const semanticFocusConfidence = semantic.confidence * semantic.cropFocus.confidence;
+    const semanticWeight = Math.max(0.12, Math.min(0.82, semanticFocusConfidence));
+    const boxArea = semantic.primarySubjectBox
+      ? semantic.primarySubjectBox.width * semantic.primarySubjectBox.height
+      : profile.subjectArea;
+    const stickerScore = semantic.stickerSubjects[0]?.score ?? 0;
+    return {
+      ...profile,
+      focus: {
+        x: profile.focus.x * (1 - semanticWeight) + semantic.cropFocus.x * semanticWeight,
+        y: profile.focus.y * (1 - semanticWeight) + semantic.cropFocus.y * semanticWeight,
+        confidence: Math.max(profile.focus.confidence, semanticFocusConfidence),
+      },
+      subjectArea: Math.max(0.08, Math.min(0.92, profile.subjectArea * 0.35 + boxArea * 0.65)),
+      cutoutScore: Math.max(profile.cutoutScore, stickerScore * semantic.confidence),
+      semantic,
+    };
+  });
+}
+
 async function renderCameraCapture(canvas: Canvas, multiplier: number) {
   const source = await loadHtmlImage(canvas.toDataURL({ format: "png", multiplier }));
   const unit = multiplier;
@@ -2644,6 +2731,9 @@ export default function JournalStudio() {
   const [autoJournalContext, setAutoJournalContext] = useState("");
   const [autoJournalGenerateCopy, setAutoJournalGenerateCopy] = useState(true);
   const [autoJournalAllowSticker, setAutoJournalAllowSticker] = useState(true);
+  const [autoJournalUseVision, setAutoJournalUseVision] = useState(true);
+  const [autoJournalVision, setAutoJournalVision] = useState<Record<string, PhotoVisionAnalysis>>({});
+  const [autoJournalVisionMode, setAutoJournalVisionMode] = useState<"idle" | "qwen" | "local">("idle");
   const [autoJournalStatus, setAutoJournalStatus] = useState("");
   const [isGeneratingAutoJournal, setIsGeneratingAutoJournal] = useState(false);
   const [autoJournalCandidates, setAutoJournalCandidates] = useState<AutoJournalCandidate[]>([]);
@@ -3418,6 +3508,9 @@ export default function JournalStudio() {
     setAutoJournalContext("");
     setAutoJournalGenerateCopy(true);
     setAutoJournalAllowSticker(true);
+    setAutoJournalUseVision(true);
+    setAutoJournalVision({});
+    setAutoJournalVisionMode("idle");
     setAutoJournalStatus("");
     setAutoJournalCandidates([]);
     setSelectedCandidateId("recommended");
@@ -3432,6 +3525,8 @@ export default function JournalStudio() {
     setIsAutoJournalOpen(false);
     setAutoJournalPhotos([]);
     setAutoJournalCandidates([]);
+    setAutoJournalVision({});
+    setAutoJournalVisionMode("idle");
     setSelectedCandidateId("recommended");
     autoJournalProfilesRef.current = [];
     autoJournalPreviousRef.current = null;
@@ -3464,6 +3559,8 @@ export default function JournalStudio() {
       })));
       setAutoJournalPhotos(selected);
       setAutoJournalCandidates([]);
+      setAutoJournalVision({});
+      setAutoJournalVisionMode("idle");
       autoJournalProfilesRef.current = [];
       showToast(allImageFiles.length > 6 ? "已保留前 6 张照片" : `已选择 ${selected.length} 张照片`);
     } catch {
@@ -3475,6 +3572,12 @@ export default function JournalStudio() {
     if (isGeneratingAutoJournal) return;
     setAutoJournalPhotos((photos) => photos.filter((photo) => photo.id !== id));
     setAutoJournalCandidates([]);
+    setAutoJournalVision((analyses) => {
+      const next = { ...analyses };
+      delete next[id];
+      return next;
+    });
+    setAutoJournalVisionMode("idle");
     autoJournalProfilesRef.current = [];
   };
 
@@ -4003,7 +4106,19 @@ export default function JournalStudio() {
     try {
       const currentPage = pagesRef.current.find((page) => page.id === activeIdRef.current);
       const date = currentPage?.date ?? "今天";
-      const profiles = await analyzeJournalPhotos(autoJournalPhotos);
+      let profiles = await analyzeJournalPhotos(autoJournalPhotos);
+      let visionSource: "qwen" | "local" = "local";
+      if (autoJournalUseVision) {
+        setAutoJournalStatus("正在压缩照片并识别场景、主体与裁图焦点…");
+        const visionResult = await requestPhotoVision(autoJournalPhotos);
+        visionSource = visionResult.source;
+        profiles = mergeVisionAnalysis(profiles, visionResult.analyses);
+        setAutoJournalVision(Object.fromEntries(visionResult.analyses.map((analysis) => [analysis.id, analysis])));
+        setAutoJournalVisionMode(visionResult.source);
+      } else {
+        setAutoJournalVision({});
+        setAutoJournalVisionMode("idle");
+      }
       const planSeed = `smart-auto:${autoJournalMood}:${date}:${autoJournalPhotos.map((photo) => photo.name).join("|")}`;
       const fallback = makeLocalJournalPlan(
         profiles,
@@ -4036,7 +4151,7 @@ export default function JournalStudio() {
       ));
       setSelectedCandidateId("recommended");
       setAutoJournalStatus("");
-      showToast("已准备 3 个版式方案");
+      showToast(visionSource === "qwen" ? "已理解照片内容并准备 3 个方案" : "已用本地视觉准备 3 个方案");
     } catch {
       setAutoJournalCandidates([]);
       showToast("照片分析失败，请换一组照片重试");
@@ -4112,6 +4227,8 @@ export default function JournalStudio() {
       setIsAutoJournalOpen(false);
       setAutoJournalPhotos([]);
       setAutoJournalCandidates([]);
+      setAutoJournalVision({});
+      setAutoJournalVisionMode("idle");
       autoJournalProfilesRef.current = [];
       autoJournalPreviousRef.current = null;
       setAutoJournalStatus("");
@@ -4719,6 +4836,12 @@ export default function JournalStudio() {
                       <figure key={photo.id}>
                         <img src={photo.dataUrl} alt={`待生成照片 ${index + 1}`} />
                         <figcaption>{String(index + 1).padStart(2, "0")}</figcaption>
+                        {autoJournalVision[photo.id] && (
+                          <span className="auto-photo-insight" title={autoJournalVision[photo.id].summary}>
+                            <b>{autoJournalVision[photo.id].scene}</b>
+                            <small>{autoJournalVision[photo.id].subjects.slice(0, 2).join(" · ") || autoJournalVision[photo.id].activity || "已识别主体"}</small>
+                          </span>
+                        )}
                         <button type="button" onClick={() => removeAutoJournalPhoto(photo.id)} disabled={isGeneratingAutoJournal} aria-label={`移除第 ${index + 1} 张照片`}>×</button>
                       </figure>
                     ))}
@@ -4728,7 +4851,7 @@ export default function JournalStudio() {
                   </div>
                 ) : (
                   <button type="button" className="auto-photo-picker" onClick={() => autoJournalInputRef.current?.click()}>
-                    <span>▧</span><b>选择 3–6 张生活照片</b><small>支持 JPG、PNG、WEBP · 图片只在本机处理</small>
+                    <span>▧</span><b>选择 3–6 张生活照片</b><small>支持 JPG、PNG、WEBP · 可选云端识图，排版与原图保存在本机</small>
                   </button>
                 )}
                 <p className={`auto-photo-count ${autoJournalPhotos.length >= 3 ? "ready" : ""}`}><b>{autoJournalPhotos.length}</b> / 6 张{autoJournalPhotos.length > 0 && autoJournalPhotos.length < 3 ? ` · 至少还需要 ${3 - autoJournalPhotos.length} 张` : autoJournalPhotos.length >= 3 ? " · 可以生成" : ""}</p>
@@ -4764,7 +4887,24 @@ export default function JournalStudio() {
                     <input type="checkbox" checked={autoJournalAllowSticker} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalAllowSticker(event.target.checked)} />
                     <span><b>自动制作照片贴纸</b><small>只挑适合的一张，本机抠图</small></span>
                   </label>
+                  <label className="auto-vision-option">
+                    <input type="checkbox" checked={autoJournalUseVision} disabled={isGeneratingAutoJournal} onChange={(event) => {
+                      setAutoJournalUseVision(event.target.checked);
+                      setAutoJournalCandidates([]);
+                      setAutoJournalVision({});
+                      setAutoJournalVisionMode("idle");
+                      autoJournalProfilesRef.current = [];
+                    }} />
+                    <span><b>理解照片内容（Qwen）</b><small>生成方案时上传压缩副本，识别场景、主体、文字与裁图焦点；未配置 Key 自动回退本地分析</small></span>
+                  </label>
                 </div>
+                {autoJournalVisionMode !== "idle" && (
+                  <p className={`auto-vision-state ${autoJournalVisionMode}`}>
+                    {autoJournalVisionMode === "qwen"
+                      ? `✓ 已识别 ${Object.keys(autoJournalVision).length} 张照片的可见内容`
+                      : "当前未调用 Qwen，正在使用本地颜色、明暗与视觉重心"}
+                  </p>
+                )}
 
                 {autoJournalCandidates.length > 0 && (
                   <div className="auto-plan-choices" aria-label="选择版式方案">

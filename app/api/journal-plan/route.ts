@@ -33,10 +33,11 @@ JSON 格式必须严格如下：
 规则：
 1. 每张输入照片必须且只能出现一次，必须有且仅有一个 hero。
 2. 最多选择一个 sticker，且只有 cutoutScore >= 0.48 才能选；其余照片不能遗漏。
-3. 根据横竖比例、视觉焦点、明暗和色彩分配角色与区域，避免所有照片同尺寸、同方向或均匀宫格。
-4. context 为空或视觉档案不含明确内容时，文案只能表达氛围，不得虚构人物、地点、食物或事件。
+3. 根据横竖比例、视觉焦点、明暗、色彩和 semantic 中的可见内容分配角色与区域，避免所有照片同尺寸、同方向或均匀宫格。semantic.confidence 较低时降低其权重。
+4. semantic 是视觉模型对原图的受限描述，只能把明确可见且 confidence 足够的 scene、activity、subjects、visibleText 用作文案事实。context 为空且 semantic 不明确时只表达氛围，不得虚构人物关系、精确地点、食物或事件。
 5. titleHint 非空时优先保留其意思；generateCopy=false 时原样返回 titleHint，不创作文案。
-6. subtitle 使用简短英文，notes 自然克制，像真实手写而不是广告文案。`;
+6. subtitle 使用简短英文，notes 自然克制，像真实手写而不是广告文案。
+7. mood 文案风格：cream 是轻柔韩系日常与小确幸；cool 是清淡、短句、留白；vintage 是克制怀旧、像旧票据旁的随记；travel 是行程片段、地点线索与途中观察，但仍不得虚构未识别事实。`;
 
 function safeStringifyRequest(request: JournalPlanRequest) {
   return JSON.stringify({
@@ -63,6 +64,21 @@ function safeStringifyRequest(request: JournalPlanRequest) {
       subjectArea: Number(photo.subjectArea.toFixed(3)),
       edgeTouches: photo.edgeTouches,
       cutoutScore: Number(photo.cutoutScore.toFixed(3)),
+      semantic: photo.semantic ? {
+        summary: photo.semantic.summary,
+        scene: photo.semantic.scene,
+        activity: photo.semantic.activity,
+        subjects: photo.semantic.subjects,
+        moodTags: photo.semantic.moodTags,
+        visibleText: photo.semantic.visibleText,
+        peopleCount: photo.semantic.peopleCount,
+        timeOfDay: photo.semantic.timeOfDay,
+        cropFocus: photo.semantic.cropFocus,
+        primarySubjectBox: photo.semantic.primarySubjectBox,
+        stickerSubjects: photo.semantic.stickerSubjects,
+        confidence: photo.semantic.confidence,
+        source: photo.semantic.source,
+      } : undefined,
     })),
   });
 }

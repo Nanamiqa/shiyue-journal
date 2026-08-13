@@ -1,3 +1,5 @@
+import { isPhotoVisionAnalysis, type PhotoVisionAnalysis } from "./photoVisionProtocol";
+
 export type AutoJournalMoodId = "cream" | "cool" | "vintage" | "travel";
 
 export type JournalPhotoProfile = {
@@ -16,6 +18,7 @@ export type JournalPhotoProfile = {
   subjectArea: number;
   edgeTouches: number;
   cutoutScore: number;
+  semantic?: PhotoVisionAnalysis;
 };
 
 export type JournalPhotoRole = "hero" | "support" | "detail" | "sticker";
@@ -189,7 +192,8 @@ export function isJournalPlanRequest(value: unknown): value is JournalPlanReques
       photo.focus && finiteInRange(photo.focus.x, 0, 1) && finiteInRange(photo.focus.y, 0, 1) &&
       finiteInRange(photo.focus.confidence, 0, 1) && finiteInRange(photo.subjectArea, 0, 1) &&
       finiteInRange(photo.edgeTouches, 0, 4) && Number.isInteger(photo.edgeTouches) &&
-      finiteInRange(photo.cutoutScore, 0, 1)
+      finiteInRange(photo.cutoutScore, 0, 1) &&
+      (!photo.semantic || (isPhotoVisionAnalysis(photo.semantic) && photo.semantic.id === photo.id))
     )) && new Set(request.photos.map((photo) => photo.id)).size === request.photos.length
   );
 }
