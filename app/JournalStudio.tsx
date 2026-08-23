@@ -345,6 +345,7 @@ const FONT_SIZE_PRESETS = [12, 16, 20, 28, 40, 56];
 let backgroundRemoverPromise: Promise<BackgroundRemovalPipeline> | null = null;
 
 function loadBackgroundRemover(onProgress: (progress: number) => void) {
+  if (import.meta.env.SSR) return Promise.reject(new Error("Background removal is browser-only"));
   if (!backgroundRemoverPromise) {
     backgroundRemoverPromise = import("@huggingface/transformers").then(async ({ env, pipeline }) => {
       env.allowRemoteModels = true;
