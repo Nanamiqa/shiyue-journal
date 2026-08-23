@@ -141,6 +141,40 @@ type JournalBackup = {
   fonts: SavedFont[];
 };
 
+type CloudBackupMetadata = {
+  revision: number;
+  updatedAt: number;
+  byteSize: number;
+  etag: string;
+};
+
+type CloudSyncStatus = "local-only" | "checking" | "pending" | "uploading" | "synced" | "conflict" | "error";
+
+type JournalStudioProps = {
+  initialUser: {
+    id: string;
+    email: string;
+    name?: string;
+  } | null;
+};
+
+function isJournalBackup(value: Partial<JournalBackup>): value is JournalBackup {
+  return value.format === "shiyue-journal"
+    && value.version === 2
+    && Boolean(value.workspace?.books?.some((book) => book.pages?.length))
+    && Array.isArray(value.materials)
+    && Array.isArray(value.fonts);
+}
+
+function latestBackupUpdate(backup: JournalBackup) {
+  return Math.max(
+    0,
+    ...(backup.workspace.books?.map((book) => book.updatedAt) ?? []),
+    ...backup.materials.map((material) => material.addedAt),
+    ...backup.fonts.map((font) => font.addedAt),
+  );
+}
+
 type JournalObject = FabricObject & {
   journalKind?: "text" | "photo" | "sticker" | "tape" | "decor";
   journalLocked?: boolean;
@@ -350,52 +384,86 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-async function readWorkspace(): Promise<WorkspaceRecord | null> {
+function scopedStorageKey(baseKey: string, scope: string) {
+  return `${baseKey}:${scope}`;
+}
+
+function notifyLocalChange() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("shiyue:local-change"));
+}
+
+async function readWorkspace(scope: string, allowLegacy = false): Promise<WorkspaceRecord | null> {
   if (typeof indexedDB === "undefined") return null;
   const db = await openDatabase();
-  return new Promise((resolve, reject) => {
+  const scoped = await new Promise<WorkspaceRecord | null>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readonly");
+    const request = tx.objectStore(STORE_NAME).get(scopedStorageKey(WORKSPACE_KEY, scope));
+    request.onsuccess = () => resolve((request.result as WorkspaceRecord | undefined) ?? null);
+    request.onerror = () => reject(request.error);
+  });
+  if (scoped || !allowLegacy) {
+    db.close();
+    return scoped;
+  }
+  const legacy = await new Promise<WorkspaceRecord | null>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readonly");
     const request = tx.objectStore(STORE_NAME).get(WORKSPACE_KEY);
     request.onsuccess = () => resolve((request.result as WorkspaceRecord | undefined) ?? null);
     request.onerror = () => reject(request.error);
-    tx.oncomplete = () => db.close();
   });
+  db.close();
+  if (legacy) await writeWorkspace(legacy, scope);
+  return legacy;
 }
 
-async function writeWorkspace(record: WorkspaceRecord): Promise<void> {
+async function writeWorkspace(record: WorkspaceRecord, scope: string): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(record, WORKSPACE_KEY);
+    tx.objectStore(STORE_NAME).put(record, scopedStorageKey(WORKSPACE_KEY, scope));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
+  notifyLocalChange();
 }
 
-async function readCollection<T>(storeName: string): Promise<T[]> {
+async function readCollection<T>(storeName: string, scope: string, allowLegacy = false): Promise<T[]> {
   if (typeof indexedDB === "undefined") return [];
   const db = await openDatabase();
-  return new Promise((resolve, reject) => {
+  const scoped = await new Promise<T[] | null>((resolve, reject) => {
+    const tx = db.transaction(storeName, "readonly");
+    const request = tx.objectStore(storeName).get(scopedStorageKey("all", scope));
+    request.onsuccess = () => resolve((request.result as T[] | undefined) ?? null);
+    request.onerror = () => reject(request.error);
+  });
+  if (scoped !== null || !allowLegacy) {
+    db.close();
+    return scoped ?? [];
+  }
+  const legacy = await new Promise<T[]>((resolve, reject) => {
     const tx = db.transaction(storeName, "readonly");
     const request = tx.objectStore(storeName).get("all");
     request.onsuccess = () => resolve((request.result as T[] | undefined) ?? []);
     request.onerror = () => reject(request.error);
-    tx.oncomplete = () => db.close();
   });
+  db.close();
+  if (legacy.length) await writeCollection(storeName, legacy, scope);
+  return legacy;
 }
 
-async function writeCollection<T>(storeName: string, items: T[]): Promise<void> {
+async function writeCollection<T>(storeName: string, items: T[], scope: string): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
-    tx.objectStore(storeName).put(items, "all");
+    tx.objectStore(storeName).put(items, scopedStorageKey("all", scope));
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
   db.close();
+  notifyLocalChange();
 }
 
 async function installFont(font: SavedFont) {
@@ -2833,7 +2901,9 @@ function objectLabel(object: JournalObject | null) {
   return object.journalKind ? labels[object.journalKind] : "画布元素";
 }
 
-export default function JournalStudio() {
+export default function JournalStudio({ initialUser }: JournalStudioProps) {
+  const storageScope = initialUser ? `user:${initialUser.id}` : "guest";
+  const allowLegacyStorage = Boolean(initialUser) || (typeof window !== "undefined" && window.location.hostname === "localhost");
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
   const fabricCanvasRef = useRef<Canvas | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -2858,6 +2928,14 @@ export default function JournalStudio() {
   const lastSerializedRef = useRef("");
   const autoJournalProfilesRef = useRef<JournalPhotoProfile[]>([]);
   const autoJournalPreviousRef = useRef<{ canvas: CanvasJSON; paper: string } | null>(null);
+  const localReadyRef = useRef(false);
+  const cloudUploadTimerRef = useRef<number | null>(null);
+  const cloudRevisionRef = useRef(0);
+  const cloudUploadingRef = useRef(false);
+  const cloudUploadQueuedRef = useRef(false);
+  const cloudConflictRef = useRef(false);
+  const cloudPushRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined);
+  const cloudRestoreRef = useRef<() => Promise<void>>(async () => undefined);
 
   const [pages, setPages] = useState<JournalPage[]>(INITIAL_PAGES);
   const [books, setBooks] = useState<JournalBook[]>([INITIAL_BOOK]);
@@ -2912,6 +2990,9 @@ export default function JournalStudio() {
   const [layerItems, setLayerItems] = useState<Array<{ index: number; label: string; kind?: JournalObject["journalKind"]; locked: boolean }>>([]);
   const [canvasZoom, setCanvasZoom] = useState(100);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(initialUser ? "checking" : "local-only");
+  const [cloudBackup, setCloudBackup] = useState<CloudBackupMetadata | null>(null);
+  const [cloudError, setCloudError] = useState("");
   const [toast, setToast] = useState("");
 
   useEffect(() => {
@@ -2993,11 +3074,11 @@ export default function JournalStudio() {
     );
     pagesRef.current = next;
     setPages(next);
-    await writeWorkspace(syncActiveBook(next, id));
+    await writeWorkspace(syncActiveBook(next, id), storageScope);
     lastSerializedRef.current = serialized;
     setSaveState("已保存到本机");
     void refreshStorageHealth();
-  }, [refreshStorageHealth, syncActiveBook]);
+  }, [refreshStorageHealth, storageScope, syncActiveBook]);
 
   const updateHistoryState = useCallback(() => {
     setCanUndo(undoStackRef.current.length > 1);
@@ -3197,9 +3278,9 @@ export default function JournalStudio() {
       loadingRef.current = true;
       try {
         const [saved, savedMaterials, savedFonts] = await Promise.all([
-          readWorkspace(),
-          readCollection<MaterialAsset>(MATERIAL_STORE_NAME),
-          readCollection<SavedFont>(FONT_STORE_NAME),
+          readWorkspace(storageScope, allowLegacyStorage),
+          readCollection<MaterialAsset>(MATERIAL_STORE_NAME, storageScope, allowLegacyStorage),
+          readCollection<SavedFont>(FONT_STORE_NAME, storageScope, allowLegacyStorage),
         ]);
         if (!alive) return;
         materialsRef.current = savedMaterials;
@@ -3259,6 +3340,8 @@ export default function JournalStudio() {
         setSaveState("仅在本次打开中保存");
       } finally {
         loadingRef.current = false;
+        localReadyRef.current = true;
+        window.dispatchEvent(new Event("shiyue:local-ready"));
         resetCanvasHistory(canvas);
         scheduleSave(canvas);
       }
@@ -3331,7 +3414,170 @@ export default function JournalStudio() {
       canvas.dispose();
       fabricCanvasRef.current = null;
     };
-  }, [redoCanvas, refreshLayerItems, refreshStorageHealth, resetCanvasHistory, scheduleSave, showToast, undoCanvas]);
+  }, [allowLegacyStorage, redoCanvas, refreshLayerItems, refreshStorageHealth, resetCanvasHistory, scheduleSave, showToast, storageScope, undoCanvas]);
+
+  useEffect(() => {
+    if (!initialUser) return;
+
+    let alive = true;
+
+    const currentBackup = (): JournalBackup => ({
+      format: "shiyue-journal",
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      workspace: {
+        activeBookId: activeBookIdRef.current,
+        books: booksRef.current,
+      },
+      materials: materialsRef.current,
+      fonts: fontsRef.current,
+    });
+
+    const rememberMetadata = (metadata: CloudBackupMetadata | null) => {
+      cloudRevisionRef.current = metadata?.revision ?? 0;
+      if (alive) setCloudBackup(metadata);
+    };
+
+    const scheduleUpload = (delay = 4200) => {
+      if (!localReadyRef.current || cloudConflictRef.current) return;
+      if (cloudUploadTimerRef.current) window.clearTimeout(cloudUploadTimerRef.current);
+      if (alive) setCloudStatus("pending");
+      cloudUploadTimerRef.current = window.setTimeout(() => void upload(false), delay);
+    };
+
+    const upload = async (force = false) => {
+      if (!localReadyRef.current || (cloudConflictRef.current && !force)) return;
+      if (cloudUploadingRef.current) {
+        cloudUploadQueuedRef.current = true;
+        return;
+      }
+      cloudUploadingRef.current = true;
+      cloudUploadQueuedRef.current = false;
+      if (cloudUploadTimerRef.current) window.clearTimeout(cloudUploadTimerRef.current);
+      if (alive) {
+        setCloudStatus("uploading");
+        setCloudError("");
+      }
+      try {
+        const blob = new Blob([JSON.stringify(currentBackup())], { type: "application/json" });
+        if (blob.size > 96 * 1024 * 1024) {
+          throw new Error("云端备份超过 96 MB，请先删除不再使用的大图或字体");
+        }
+        const response = await fetch("/api/cloud-backup", {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Journal-Format": "shiyue-journal/2",
+            "X-Journal-Size": String(blob.size),
+            "X-Journal-Base-Revision": String(cloudRevisionRef.current),
+          },
+          body: blob,
+        });
+        const result = await response.json() as { backup?: CloudBackupMetadata | null; error?: string };
+        if (response.status === 409) {
+          rememberMetadata(result.backup ?? null);
+          cloudConflictRef.current = true;
+          if (alive) {
+            setCloudStatus("conflict");
+            setCloudError("另一台设备保存了更新版本，请选择保留哪一份");
+          }
+          return;
+        }
+        if (!response.ok || !result.backup) throw new Error(result.error || "云端保存失败");
+        rememberMetadata(result.backup);
+        cloudConflictRef.current = false;
+        if (alive) setCloudStatus("synced");
+      } catch (error) {
+        if (alive) {
+          setCloudStatus("error");
+          setCloudError(error instanceof Error ? error.message : "云端保存失败，请稍后再试");
+        }
+      } finally {
+        cloudUploadingRef.current = false;
+        if (cloudUploadQueuedRef.current && !cloudConflictRef.current) scheduleUpload(800);
+      }
+    };
+
+    const restore = async () => {
+      if (!cloudRevisionRef.current || !window.confirm("用云端版本覆盖这台设备上的手帐吗？当前本机内容仍建议先下载一份备份。")) return;
+      if (alive) {
+        setCloudStatus("checking");
+        setCloudError("");
+      }
+      try {
+        const response = await fetch("/api/cloud-backup", { cache: "no-store" });
+        const payload = await response.json() as Partial<JournalBackup> & { error?: string };
+        if (!response.ok || !isJournalBackup(payload)) throw new Error(payload.error || "云端备份无法识别");
+        await Promise.all([
+          writeWorkspace(payload.workspace, storageScope),
+          writeCollection(MATERIAL_STORE_NAME, payload.materials, storageScope),
+          writeCollection(FONT_STORE_NAME, payload.fonts, storageScope),
+        ]);
+        showToast("云端版本已恢复，正在重新打开手帐…");
+        window.setTimeout(() => window.location.reload(), 700);
+      } catch (error) {
+        if (alive) {
+          setCloudStatus("error");
+          setCloudError(error instanceof Error ? error.message : "云端恢复失败");
+        }
+      }
+    };
+
+    cloudPushRef.current = upload;
+    cloudRestoreRef.current = restore;
+
+    const inspectCloud = async () => {
+      if (!localReadyRef.current) return;
+      if (alive) {
+        setCloudStatus("checking");
+        setCloudError("");
+      }
+      try {
+        const response = await fetch("/api/cloud-backup?metadata=1", { cache: "no-store" });
+        const result = await response.json() as { backup?: CloudBackupMetadata | null; error?: string };
+        if (!response.ok) throw new Error(result.error || "无法连接云端存储");
+        const metadata = result.backup ?? null;
+        rememberMetadata(metadata);
+        if (!metadata) {
+          cloudConflictRef.current = false;
+          await upload(false);
+          return;
+        }
+        const localUpdatedAt = latestBackupUpdate(currentBackup());
+        if (metadata.updatedAt > localUpdatedAt + 1500) {
+          cloudConflictRef.current = true;
+          if (alive) {
+            setCloudStatus("conflict");
+            setCloudError("云端有一份更新的手帐，恢复前不会覆盖本机内容");
+          }
+        } else if (localUpdatedAt > metadata.updatedAt + 1500) {
+          cloudConflictRef.current = false;
+          await upload(false);
+        } else if (alive) {
+          cloudConflictRef.current = false;
+          setCloudStatus("synced");
+        }
+      } catch (error) {
+        if (alive) {
+          setCloudStatus("error");
+          setCloudError(error instanceof Error ? error.message : "无法连接云端存储");
+        }
+      }
+    };
+
+    const handleLocalReady = () => void inspectCloud();
+    const handleLocalChange = () => scheduleUpload();
+    window.addEventListener("shiyue:local-ready", handleLocalReady);
+    window.addEventListener("shiyue:local-change", handleLocalChange);
+    if (localReadyRef.current) void inspectCloud();
+
+    return () => {
+      alive = false;
+      window.removeEventListener("shiyue:local-ready", handleLocalReady);
+      window.removeEventListener("shiyue:local-change", handleLocalChange);
+      if (cloudUploadTimerRef.current) window.clearTimeout(cloudUploadTimerRef.current);
+    };
+  }, [initialUser, showToast, storageScope]);
 
   const switchPage = async (id: string) => {
     const canvas = fabricCanvasRef.current;
@@ -3456,7 +3702,7 @@ export default function JournalStudio() {
       await writeWorkspace({
         activeBookId: activeBookIdRef.current,
         books: nextBooks,
-      });
+      }, storageScope);
       setBookDialogMode(null);
       showToast("手帐信息已更新");
       return;
@@ -3510,7 +3756,7 @@ export default function JournalStudio() {
       await writeWorkspace({
         activeBookId: activeBookIdRef.current,
         books: remaining,
-      });
+      }, storageScope);
     }
     showToast("手帐已经删除");
   };
@@ -3856,7 +4102,7 @@ export default function JournalStudio() {
       const next = [...imported, ...materialsRef.current];
       materialsRef.current = next;
       setMaterials(next);
-      await writeCollection(MATERIAL_STORE_NAME, next);
+      await writeCollection(MATERIAL_STORE_NAME, next, storageScope);
       setImportQueue((queue) => [...queue, ...imported]);
       showToast(`${imported.length} 个素材已收入素材盒，请选择使用方式`);
     } catch {
@@ -3908,7 +4154,7 @@ export default function JournalStudio() {
       const next = [sticker, ...materialsRef.current];
       materialsRef.current = next;
       setMaterials(next);
-      await writeCollection(MATERIAL_STORE_NAME, next);
+      await writeCollection(MATERIAL_STORE_NAME, next, storageScope);
       await addImageToCanvas(sticker.dataUrl, 0, { sticker: true, shadow: stickerShadow });
       setModelProgress(100);
       finishImportChoice();
@@ -3929,7 +4175,7 @@ export default function JournalStudio() {
     const next = materialsRef.current.filter((material) => material.id !== id);
     materialsRef.current = next;
     setMaterials(next);
-    await writeCollection(MATERIAL_STORE_NAME, next);
+    await writeCollection(MATERIAL_STORE_NAME, next, storageScope);
     showToast("素材已从素材盒移除，不影响已贴到页面的内容");
   };
 
@@ -3949,7 +4195,7 @@ export default function JournalStudio() {
       const next = [...fontsRef.current, font];
       fontsRef.current = next;
       setCustomFonts(next);
-      await writeCollection(FONT_STORE_NAME, next);
+      await writeCollection(FONT_STORE_NAME, next, storageScope);
       setSelectedFontFamily(font.family);
       const canvas = fabricCanvasRef.current;
       const active = canvas?.getActiveObject();
@@ -4058,9 +4304,9 @@ export default function JournalStudio() {
         throw new Error("invalid backup");
       }
       await Promise.all([
-        writeWorkspace(backup.workspace),
-        writeCollection(MATERIAL_STORE_NAME, backup.materials),
-        writeCollection(FONT_STORE_NAME, backup.fonts),
+        writeWorkspace(backup.workspace, storageScope),
+        writeCollection(MATERIAL_STORE_NAME, backup.materials, storageScope),
+        writeCollection(FONT_STORE_NAME, backup.fonts, storageScope),
       ]);
       showToast("备份已恢复，正在重新打开手帐…");
       window.setTimeout(() => window.location.reload(), 700);
@@ -4177,8 +4423,8 @@ export default function JournalStudio() {
     pagesRef.current = nextPages;
     setPages(nextPages);
     setPageVersions(nextVersions);
-    await writeWorkspace(syncActiveBook(nextPages, id));
-  }, [syncActiveBook]);
+    await writeWorkspace(syncActiveBook(nextPages, id), storageScope);
+  }, [storageScope, syncActiveBook]);
 
   const restorePageVersion = async (version: PageVersion) => {
     const canvas = fabricCanvasRef.current;
@@ -4371,7 +4617,7 @@ export default function JournalStudio() {
         const nextMaterials = [...newlyAdded, ...materialsRef.current];
         materialsRef.current = nextMaterials;
         setMaterials(nextMaterials);
-        await writeCollection(MATERIAL_STORE_NAME, nextMaterials);
+        await writeCollection(MATERIAL_STORE_NAME, nextMaterials, storageScope);
       }
       setSelectedLabel("未选择元素");
       setSelectedKind(undefined);
@@ -4511,7 +4757,23 @@ export default function JournalStudio() {
     const next = pagesRef.current.map((page) => (page.id === activePageId ? { ...page, title } : page));
     pagesRef.current = next;
     setPages(next);
-    void writeWorkspace(syncActiveBook(next, activePageId));
+    void writeWorkspace(syncActiveBook(next, activePageId), storageScope);
+  };
+
+  const syncCloudNow = async (force = false) => {
+    const canvas = fabricCanvasRef.current;
+    if (canvas) await persistCanvas(canvas);
+    await cloudPushRef.current(force);
+  };
+
+  const cloudStatusLabel: Record<CloudSyncStatus, string> = {
+    "local-only": "仅本机",
+    checking: "检查云端…",
+    pending: "等待同步",
+    uploading: "同步中…",
+    synced: "云端已同步",
+    conflict: "需要确认",
+    error: "云端未同步",
   };
 
   const activePage = pages.find((page) => page.id === activePageId) ?? pages[0];
@@ -4545,6 +4807,18 @@ export default function JournalStudio() {
         </div>
 
         <div className="topbar-actions">
+          {initialUser ? (
+            <button
+              className={`cloud-pill cloud-${cloudStatus}`}
+              type="button"
+              onClick={() => setPanelTab("style")}
+              title="打开云端同步设置"
+            >
+              <i />{cloudStatusLabel[cloudStatus]}
+            </button>
+          ) : (
+            <a className="cloud-pill cloud-signin" href="/signin-with-chatgpt?return_to=/">登录同步</a>
+          )}
           <span className="save-state"><i />{saveState}</span>
           <button className="quiet-button" type="button" onClick={() => void exportBackup()}>备份全部</button>
           <button className="quiet-button" type="button" onClick={() => void exportPdf()}>存为 PDF</button>
@@ -4920,6 +5194,43 @@ export default function JournalStudio() {
                   ))}
                 </div>
                 <p className="panel-help">纸纹由本地画布生成，换页、撤销和导出时都会保留。顶部可分别导出高清原图或带环境效果的实拍感图片。</p>
+              </section>
+              <section className="panel-section">
+                <div className="section-title"><span>云端保险箱</span><small>跨设备 · 长期保存</small></div>
+                {initialUser ? (
+                  <div className={`cloud-storage-card cloud-${cloudStatus}`}>
+                    <div className="cloud-account">
+                      <span>{(initialUser.name || initialUser.email).slice(0, 1).toUpperCase()}</span>
+                      <div><b>{initialUser.name || initialUser.email.split("@")[0]}</b><small>{initialUser.email}</small></div>
+                      <i title={cloudStatusLabel[cloudStatus]} />
+                    </div>
+                    <p className="cloud-storage-status">
+                      <b>{cloudStatusLabel[cloudStatus]}</b>
+                      {cloudError || (cloudBackup
+                        ? `上次云端保存 ${new Date(cloudBackup.updatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} · ${formatBytes(cloudBackup.byteSize)}`
+                        : "首次同步会自动建立个人云端备份")}
+                    </p>
+                    {cloudStatus === "conflict" ? (
+                      <div className="cloud-conflict-actions">
+                        <button type="button" onClick={() => void cloudRestoreRef.current()}>使用云端版本</button>
+                        <button type="button" className="primary" onClick={() => void syncCloudNow(true)}>保留本机版本</button>
+                      </div>
+                    ) : (
+                      <div className="cloud-data-actions">
+                        <button type="button" disabled={cloudStatus === "uploading" || cloudStatus === "checking"} onClick={() => void syncCloudNow(true)}>立即同步</button>
+                        <button type="button" disabled={!cloudBackup || cloudStatus === "uploading"} onClick={() => void cloudRestoreRef.current()}>恢复云端</button>
+                      </div>
+                    )}
+                    <a className="cloud-signout" href="/signout-with-chatgpt?return_to=/">退出当前账号</a>
+                  </div>
+                ) : (
+                  <div className="cloud-storage-card cloud-anonymous">
+                    <b>登录后自动保存到云端</b>
+                    <p>未登录时仍会保存在这台设备；登录后会建立只属于你的备份，并可在其他电脑继续编辑。</p>
+                    <a href="/signin-with-chatgpt?return_to=/">使用 ChatGPT 登录</a>
+                  </div>
+                )}
+                <p className="panel-help">云端数据按账号隔离；手帐版本信息保存在数据库，照片与字体保存在专用对象存储。</p>
               </section>
               <section className="panel-section">
                 <div className="section-title"><span>本机数据</span><small>迁移 · 防丢失</small></div>

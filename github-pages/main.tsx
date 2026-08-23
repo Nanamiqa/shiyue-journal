@@ -6,6 +6,6 @@ import "../app/globals.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <JournalStudio />
+    <JournalStudio initialUser={null} />
   </StrictMode>,
 );

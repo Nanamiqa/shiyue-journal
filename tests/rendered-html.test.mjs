@@ -87,6 +87,19 @@ test("bundles the realistic journal templates and material atlases", async () =>
   assert.ok(materialAtlas.size > 100_000);
 });
 
+test("protects each user's cloud journal backup behind sign-in", async () => {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("cloud-auth-test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+  const response = await worker.fetch(
+    new Request("http://localhost/api/cloud-backup?metadata=1"),
+    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "请先登录 ChatGPT 再使用云端同步" });
+});
+
 test("keeps the Qwen vision key on the server and validates compressed photos", async () => {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("vision-test", `${process.pid}-${Date.now()}`);
