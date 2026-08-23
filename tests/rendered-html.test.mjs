@@ -97,7 +97,7 @@ test("protects each user's cloud journal backup behind sign-in", async () => {
     { waitUntil() {}, passThroughOnException() {} },
   );
   assert.equal(response.status, 401);
-  assert.deepEqual(await response.json(), { error: "请先登录 ChatGPT 再使用云端同步" });
+  assert.deepEqual(await response.json(), { error: "请先登录账号再使用云端同步" });
 });
 
 test("keeps the Qwen vision key on the server and validates compressed photos", async () => {

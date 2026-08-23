@@ -1,0 +1,14 @@
+.git
+.gitignore
+.next
+.vinext
+backups
+data
+dist
+node_modules
+outputs
+pages-dist
+work
+.env*
+!.env.self-host.example
+npm-debug.log*

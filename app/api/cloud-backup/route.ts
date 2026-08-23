@@ -23,7 +23,7 @@ async function objectKeyFor(ownerId: string, revision: number) {
 
 export async function GET(request: Request) {
   const user = await getChatGPTUser();
-  if (!user) return json({ error: "请先登录 ChatGPT 再使用云端同步" }, { status: 401 });
+  if (!user) return json({ error: "请先登录账号再使用云端同步" }, { status: 401 });
 
   try {
     const { db, bucket } = getCloudStorage();
@@ -61,7 +61,7 @@ export async function GET(request: Request) {
 
 export async function PUT(request: Request) {
   const user = await getChatGPTUser();
-  if (!user) return json({ error: "请先登录 ChatGPT 再使用云端同步" }, { status: 401 });
+  if (!user) return json({ error: "请先登录账号再使用云端同步" }, { status: 401 });
 
   const declaredSize = Number(request.headers.get("x-journal-size") ?? request.headers.get("content-length") ?? 0);
   const contentLength = Number(request.headers.get("content-length") ?? declaredSize);

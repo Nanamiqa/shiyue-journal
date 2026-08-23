@@ -5228,7 +5228,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                   <div className="cloud-storage-card cloud-anonymous">
                     <b>登录后自动保存到云端</b>
                     <p>未登录时仍会保存在这台设备；登录后会建立只属于你的备份，并可在其他电脑继续编辑。</p>
-                    <a href="/signin-with-chatgpt?return_to=/">使用 ChatGPT 登录</a>
+                    <a href="/signin-with-chatgpt?return_to=/">登录账号并同步</a>
                   </div>
                 )}
                 <p className="panel-help">云端数据按账号隔离；手帐版本信息保存在数据库，照片与字体保存在专用对象存储。</p>
