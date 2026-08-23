@@ -1,10 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
-import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-serif-sc";
-import "@fontsource/lxgw-wenkai/500.css";
-import "@fontsource/ma-shan-zheng/400.css";
-import "@fontsource/long-cang/400.css";
+import "@fontsource/lxgw-wenkai/300.css";
+import "@fontsource/ma-shan-zheng/chinese-simplified-400.css";
 import "./globals.css";
 
 export async function generateMetadata(): Promise<Metadata> {

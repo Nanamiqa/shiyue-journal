@@ -15,11 +15,9 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@fontsource/long-cang": "^5.3.0",
+    "@fontsource-variable/noto-serif-sc": "^5.3.0",
     "@fontsource/lxgw-wenkai": "^5.3.0",
     "@fontsource/ma-shan-zheng": "^5.3.0",
-    "@fontsource-variable/noto-sans-sc": "^5.3.0",
-    "@fontsource-variable/noto-serif-sc": "^5.3.0",
     "@huggingface/transformers": "^4.2.0",
     "drizzle-orm": "0.45.2",
     "fabric": "^7.4.0",
