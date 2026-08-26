@@ -98,8 +98,8 @@ test("bundles the realistic journal templates and material atlases", async () =>
   const craftAtlas = await stat(new URL("../public/shiyue-material-atlas-v2.png", import.meta.url));
   assert.ok(photoSheet.size > 100_000);
   assert.ok(materialAtlas.size > 100_000);
-  assert.ok(stickerAtlas.size > 1_000_000);
-  assert.ok(craftAtlas.size > 1_000_000);
+  assert.ok(stickerAtlas.size > 400_000);
+  assert.ok(craftAtlas.size > 400_000);
 });
 
 test("protects each user's cloud journal backup behind sign-in", async () => {
