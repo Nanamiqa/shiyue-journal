@@ -67,6 +67,17 @@ test("bundles the realistic journal templates and material atlases", async () =>
   assert.match(source, /captionPlacement/);
   assert.match(source, /wrapJournalCopy/);
   assert.match(source, /理解照片内容（Qwen）/);
+  assert.match(source, /生活小物贴纸/);
+  assert.match(source, /材质贴纸/);
+  assert.match(source, /和纸 · PET · 合成纸/);
+  assert.match(source, /彩波野餐/);
+  assert.match(source, /猫咪夏日/);
+  assert.match(source, /templateLifestyleSticker/);
+  assert.match(source, /templateCraftMaterial/);
+  assert.match(source, /rice-washi/);
+  assert.match(source, /sage-pulp/);
+  assert.match(source, /coral-dot/);
+  assert.match(source, /rainbow-frame-pet/);
 
   const planner = await readFile(new URL("../app/api/journal-plan/route.ts", import.meta.url), "utf8");
   assert.match(planner, /DEEPSEEK_API_KEY/);
@@ -83,8 +94,12 @@ test("bundles the realistic journal templates and material atlases", async () =>
 
   const photoSheet = await stat(new URL("../public/journal-life-contact-sheet.png", import.meta.url));
   const materialAtlas = await stat(new URL("../public/journal-material-atlas.png", import.meta.url));
+  const stickerAtlas = await stat(new URL("../public/shiyue-sticker-atlas-v1.png", import.meta.url));
+  const craftAtlas = await stat(new URL("../public/shiyue-material-atlas-v2.png", import.meta.url));
   assert.ok(photoSheet.size > 100_000);
   assert.ok(materialAtlas.size > 100_000);
+  assert.ok(stickerAtlas.size > 1_000_000);
+  assert.ok(craftAtlas.size > 1_000_000);
 });
 
 test("protects each user's cloud journal backup behind sign-in", async () => {

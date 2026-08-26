@@ -51,8 +51,15 @@ const TEMPLATE_SANS_FONT = "'PingFang SC', 'Microsoft YaHei', sans-serif";
 const TEMPLATE_HAND_FONT = "'LXGW WenKai', 'Kaiti SC', cursive";
 const TEMPLATE_CONTACT_SHEET = "./journal-life-contact-sheet.png";
 const TEMPLATE_MATERIAL_ATLAS = "./journal-material-atlas.png";
+const LIFESTYLE_STICKER_ATLAS = "./shiyue-sticker-atlas-v1.png";
+const CRAFT_MATERIAL_ATLAS = "./shiyue-material-atlas-v2.png";
 
 type NormalizedCrop = { x: number; y: number; width: number; height: number };
+type MaterialFinish = "washi" | "pet-matte" | "pet-gloss" | "synthetic" | "writing-paper" | "vellum";
+
+function gridCrop(column: number, row: number, columns: number, rows: number): NormalizedCrop {
+  return { x: column / columns, y: row / rows, width: 1 / columns, height: 1 / rows };
+}
 
 const CONTACT_SHEET_CROPS = {
   flowers: { x: 0.006, y: 0.006, width: 0.49, height: 0.49 },
@@ -74,6 +81,49 @@ const MATERIAL_ATLAS_CROPS = {
 
 type MaterialAtlasId = keyof typeof MATERIAL_ATLAS_CROPS;
 type MaterialDepth = "ink" | "tape" | "paper" | "photo" | "raised";
+
+const LIFESTYLE_STICKERS = [
+  { id: "fluffy-cat", name: "蝴蝶结猫咪", column: 0, row: 0 },
+  { id: "cream-puppy", name: "奶油小狗", column: 1, row: 0 },
+  { id: "strawberry-cake", name: "草莓蛋糕", column: 2, row: 0 },
+  { id: "iced-matcha", name: "冰抹茶", column: 3, row: 0 },
+  { id: "vintage-camera", name: "波点相机", column: 0, row: 1 },
+  { id: "daisy-bouquet", name: "雏菊花束", column: 1, row: 1 },
+  { id: "cherry-lemon", name: "樱桃柠檬", column: 2, row: 1 },
+  { id: "green-pear", name: "青梨", column: 3, row: 1 },
+  { id: "watermelon", name: "西瓜", column: 0, row: 2 },
+  { id: "croissant", name: "可颂", column: 1, row: 2 },
+  { id: "leafy-pot", name: "绿植", column: 2, row: 2 },
+  { id: "gingham-bow", name: "格纹蝴蝶结", column: 3, row: 2 },
+  { id: "retro-tv", name: "复古电视", column: 0, row: 3 },
+  { id: "picnic-basket", name: "野餐篮", column: 1, row: 3 },
+  { id: "jam-jar", name: "果酱罐", column: 2, row: 3 },
+  { id: "sparkle-stars", name: "彩色星星", column: 3, row: 3 },
+] as const;
+
+const CRAFT_MATERIALS = [
+  { id: "coral-dot-washi", name: "珊瑚波点和纸", note: "轻薄半透", finish: "washi", column: 0, row: 0 },
+  { id: "mint-dot-washi", name: "薄荷波点和纸", note: "纤维透底", finish: "washi", column: 1, row: 0 },
+  { id: "blush-gingham-washi", name: "浅粉格纹和纸", note: "柔软可叠贴", finish: "washi", column: 2, row: 0 },
+  { id: "blue-stripe-washi", name: "雾蓝条纹和纸", note: "撕边纸纹", finish: "washi", column: 0, row: 1 },
+  { id: "frosted-sparkle-pet", name: "闪砂雾面 PET", note: "细闪不反光", finish: "pet-matte", column: 1, row: 1 },
+  { id: "rainbow-frame-pet", name: "彩虹亮面 PET 框", note: "透明镭射边", finish: "pet-gloss", column: 2, row: 1 },
+  { id: "ivory-writing-note", name: "象牙书写便签", note: "可写日期小事", finish: "writing-paper", column: 0, row: 2 },
+  { id: "sage-pulp-label", name: "鼠尾草手工纸", note: "长纤维撕边", finish: "writing-paper", column: 1, row: 2 },
+  { id: "coral-ticket", name: "珊瑚合成纸票根", note: "挺括高遮盖", finish: "synthetic", column: 2, row: 2 },
+  { id: "book-flower-scrap", name: "旧书压花纸片", note: "复古厚纸", finish: "writing-paper", column: 0, row: 3 },
+  { id: "floral-film", name: "透明花草 PET", note: "高透亮面", finish: "pet-gloss", column: 1, row: 3 },
+  { id: "pressed-leaf-pocket", name: "硫酸纸叶片袋", note: "半透明雾感", finish: "vellum", column: 2, row: 3 },
+] as const satisfies ReadonlyArray<{
+  id: string;
+  name: string;
+  note: string;
+  finish: MaterialFinish;
+  column: number;
+  row: number;
+}>;
+type LifestyleStickerId = (typeof LIFESTYLE_STICKERS)[number]["id"];
+type CraftMaterialId = (typeof CRAFT_MATERIALS)[number]["id"];
 
 type CanvasJSON = Record<string, unknown>;
 
@@ -183,7 +233,7 @@ type JournalObject = FabricObject & {
   journalOriginalHeight?: number;
 };
 
-type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage" | "field" | "archive" | "candy" | "quiet";
+type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage" | "field" | "archive" | "candy" | "quiet" | "picnic" | "pet-summer";
 type AutoJournalMoodId = JournalPlanRequest["mood"];
 
 type AutoJournalFrame = {
@@ -271,6 +321,8 @@ const PAPER_STYLES = [
   { id: "book", name: "旧书页", note: "斑驳颗粒", base: "#e8d7b8", ink: "rgba(100,73,48,.2)", texture: "speckle", preview: "radial-gradient(circle at 20% 30%, rgba(100,73,48,.24) 0 1px, transparent 1.5px), radial-gradient(circle at 78% 64%, rgba(100,73,48,.16) 0 1.5px, transparent 2px)" },
   { id: "milk-fiber", name: "奶油纤维", note: "柔暖韩系底纸", base: "#fff8ea", ink: "rgba(145,116,94,.12)", texture: "soft-fiber", preview: "repeating-linear-gradient(8deg, rgba(135,104,82,.055) 0 1px, transparent 1px 8px), radial-gradient(circle at 32% 24%, rgba(255,255,255,.9) 0 1px, transparent 1.5px)" },
   { id: "gallery-white", name: "画廊白纸", note: "轻纹理大留白", base: "#fffdf7", ink: "rgba(105,99,92,.09)", texture: "vellum", preview: "repeating-linear-gradient(90deg, rgba(97,91,84,.035) 0 1px, transparent 1px 7px), radial-gradient(circle at 68% 58%, rgba(126,116,105,.08) 0 1px, transparent 1.4px)" },
+  { id: "rice-washi", name: "米白和纸", note: "轻薄长纤维", base: "#faf3e7", ink: "rgba(142,105,80,.13)", texture: "washi", preview: "repeating-linear-gradient(8deg, rgba(132,96,72,.065) 0 1px, transparent 1px 9px), radial-gradient(ellipse at 25% 30%, rgba(255,255,255,.76) 0 1px, transparent 2px)" },
+  { id: "sage-pulp", name: "鼠尾草手工纸", note: "可见植物纤维", base: "#e4e7d8", ink: "rgba(91,103,73,.17)", texture: "pulp", preview: "repeating-linear-gradient(13deg, rgba(85,98,68,.075) 0 1px, transparent 1px 11px), radial-gradient(circle at 62% 38%, rgba(126,104,74,.16) 0 1px, transparent 1.7px)" },
 ] as const;
 const PAPER_STICKERS = [
   { id: "memo", name: "横线便签", mark: "NOTE", tone: "cream" },
@@ -281,12 +333,18 @@ const PAPER_STICKERS = [
   { id: "index", name: "索引卡", mark: "MEMORY", tone: "blue" },
 ] as const;
 const TAPE_STYLES = [
-  { id: "peach", label: "PEACH DAYS", color: "#e9aa86", accent: "#fff1e6", angle: -8 },
-  { id: "leaf", label: "slow & soft", color: "#9cac91", accent: "#dce6d5", angle: 5 },
-  { id: "gingham", label: "PICNIC", color: "#d88d79", accent: "#f7d8cc", angle: -3 },
-  { id: "sky", label: "blue hour", color: "#8daeba", accent: "#dcebee", angle: 7 },
-  { id: "sunny", label: "GOOD DAY", color: "#e4bd62", accent: "#f8ebbc", angle: -5 },
-  { id: "ink", label: "NO. 08", color: "#b7a48e", accent: "#eee4d7", angle: 3 },
+  { id: "peach", name: "蜜桃字样", label: "PEACH DAYS", color: "#e9aa86", accent: "#fff1e6", angle: -8, pattern: "stripe", preview: "repeating-linear-gradient(45deg, rgba(255,255,255,.08) 0 8px, rgba(255,255,255,.22) 8px 16px)" },
+  { id: "leaf", name: "鼠尾草", label: "slow & soft", color: "#9cac91", accent: "#dce6d5", angle: 5, pattern: "plain", preview: "linear-gradient(90deg, transparent, rgba(255,255,255,.25), transparent)" },
+  { id: "gingham", name: "野餐格纹", label: "PICNIC", color: "#d88d79", accent: "#f7d8cc", angle: -3, pattern: "gingham", preview: "repeating-linear-gradient(90deg, transparent 0 10px, rgba(255,255,255,.3) 10px 16px), repeating-linear-gradient(0deg, transparent 0 11px, rgba(255,255,255,.25) 11px 17px)" },
+  { id: "sky", name: "雾蓝条纹", label: "blue hour", color: "#8daeba", accent: "#dcebee", angle: 7, pattern: "line", preview: "repeating-linear-gradient(0deg, transparent 0 8px, rgba(255,255,255,.34) 8px 10px)" },
+  { id: "sunny", name: "奶黄圆点", label: "GOOD DAY", color: "#e4bd62", accent: "#f8ebbc", angle: -5, pattern: "dot", preview: "radial-gradient(circle, rgba(255,250,219,.8) 0 3px, transparent 3.4px)" },
+  { id: "ink", name: "复古编号", label: "NO. 08", color: "#b7a48e", accent: "#eee4d7", angle: 3, pattern: "plain", preview: "linear-gradient(90deg, rgba(255,255,255,.18), transparent 40%, rgba(74,53,42,.08))" },
+  { id: "coral-dot", name: "珊瑚波点", label: "", color: "#e76e59", accent: "#fff0dc", angle: -6, pattern: "dot", preview: "radial-gradient(circle, #fff0dc 0 3px, transparent 3.5px)" },
+  { id: "mint-dot", name: "薄荷波点", label: "", color: "#a7cdb5", accent: "#f5f1d8", angle: 4, pattern: "dot", preview: "radial-gradient(circle, #f5f1d8 0 3.5px, transparent 4px)" },
+  { id: "lilac-dot", name: "丁香细点", label: "", color: "#c8afd1", accent: "#fff4f4", angle: -2, pattern: "micro-dot", preview: "radial-gradient(circle, #fff4f4 0 1.6px, transparent 2px)" },
+  { id: "cocoa-dot", name: "可可粉点", label: "", color: "#624a48", accent: "#e9b7c3", angle: 5, pattern: "micro-dot", preview: "radial-gradient(circle, #e9b7c3 0 1.8px, transparent 2.2px)" },
+  { id: "blue-dot", name: "钴蓝大点", label: "", color: "#5067b0", accent: "#f1f1df", angle: -4, pattern: "dot", preview: "radial-gradient(circle, #f1f1df 0 4px, transparent 4.5px)" },
+  { id: "sage-dot-tape", name: "苔绿错落点", label: "", color: "#778466", accent: "#c6d19e", angle: 3, pattern: "scatter-dot", preview: "radial-gradient(circle at 35% 40%, #c6d19e 0 4px, transparent 4.5px), radial-gradient(circle at 75% 70%, #c6d19e 0 3px, transparent 3.5px)" },
 ] as const;
 const PAGE_TEMPLATES: Array<{ id: TemplateId; name: string; note: string; paper: string; accent: string }> = [
   { id: "slow", name: "慢慢周日", note: "棉纸 · 照片小事", paper: "cotton", accent: "#bd654f" },
@@ -299,6 +357,8 @@ const PAGE_TEMPLATES: Array<{ id: TemplateId; name: string; note: string; paper:
   { id: "archive", name: "旧书花笺", note: "书页 · 摘录标本", paper: "book", accent: "#7d6247" },
   { id: "candy", name: "糖果拼贴", note: "纤维 · 韩系多图", paper: "milk-fiber", accent: "#e7a8b5" },
   { id: "quiet", name: "留白日签", note: "白纸 · 极简日签", paper: "gallery-white", accent: "#8397a2" },
+  { id: "picnic", name: "彩波野餐", note: "和纸 · 波点生活贴", paper: "rice-washi", accent: "#e66f68" },
+  { id: "pet-summer", name: "猫咪夏日", note: "手工纸 · PET 叠贴", paper: "sage-pulp", accent: "#87a99a" },
 ];
 const AUTO_JOURNAL_MOODS: Array<{
   id: AutoJournalMoodId;
@@ -629,15 +689,20 @@ function makePaperPattern(styleId: string) {
     context.globalAlpha = 1;
   }
 
-  const fiberCount = style.texture === "fiber" || style.texture === "soft-fiber" ? 150 : style.texture === "vellum" ? 92 : 58;
+  const fiberCount = style.texture === "pulp" ? 270
+    : style.texture === "washi" ? 210
+      : style.texture === "fiber" || style.texture === "soft-fiber" ? 150
+        : style.texture === "vellum" ? 92 : 58;
   context.lineCap = "round";
   context.strokeStyle = style.ink;
   for (let index = 0; index < fiberCount; index += 1) {
     const x = random(`fiber:${index}:x`) * size;
     const y = random(`fiber:${index}:y`) * size;
-    const length = 3 + random(`fiber:${index}:length`) * (style.texture === "fiber" ? 34 : 19);
+    const maxFiberLength = style.texture === "pulp" ? 46 : style.texture === "washi" ? 39 : style.texture === "fiber" ? 34 : 19;
+    const length = 3 + random(`fiber:${index}:length`) * maxFiberLength;
     const angle = (random(`fiber:${index}:angle`) - 0.5) * (style.texture === "vellum" ? 0.24 : 0.52);
-    context.globalAlpha = 0.045 + random(`fiber:${index}:alpha`) * (style.texture === "soft-fiber" || style.texture === "vellum" ? 0.085 : 0.14);
+    const fiberAlpha = style.texture === "washi" ? 0.11 : style.texture === "pulp" ? 0.16 : style.texture === "soft-fiber" || style.texture === "vellum" ? 0.085 : 0.14;
+    context.globalAlpha = 0.045 + random(`fiber:${index}:alpha`) * fiberAlpha;
     context.lineWidth = 0.32 + random(`fiber:${index}:width`) * 0.48;
     context.beginPath();
     context.moveTo(x, y);
@@ -650,7 +715,7 @@ function makePaperPattern(styleId: string) {
     context.stroke();
   }
 
-  const speckleCount = style.texture === "speckle" ? 230 : style.texture === "grain" ? 135 : 74;
+  const speckleCount = style.texture === "pulp" ? 190 : style.texture === "washi" ? 118 : style.texture === "speckle" ? 230 : style.texture === "grain" ? 135 : 74;
   context.fillStyle = style.ink;
   for (let index = 0; index < speckleCount; index += 1) {
     const radius = 0.16 + random(`speck:${index}:radius`) * (style.texture === "speckle" ? 0.75 : 0.42);
@@ -658,6 +723,22 @@ function makePaperPattern(styleId: string) {
     context.beginPath();
     context.arc(random(`speck:${index}:x`) * size, random(`speck:${index}:y`) * size, radius, 0, Math.PI * 2);
     context.fill();
+  }
+
+  if (style.texture === "pulp") {
+    const inclusionColors = ["rgba(111,91,62,.22)", "rgba(103,119,78,.2)", "rgba(162,120,92,.16)"];
+    for (let index = 0; index < 28; index += 1) {
+      const x = random(`inclusion:${index}:x`) * size;
+      const y = random(`inclusion:${index}:y`) * size;
+      const length = 1.8 + random(`inclusion:${index}:length`) * 5.5;
+      context.strokeStyle = inclusionColors[index % inclusionColors.length];
+      context.globalAlpha = 0.32 + random(`inclusion:${index}:alpha`) * 0.36;
+      context.lineWidth = 0.55 + random(`inclusion:${index}:width`) * 0.7;
+      context.beginPath();
+      context.moveTo(x, y);
+      context.lineTo(x + length, y + handmadeOffset(style.id, `inclusion:${index}:slope`, 2.4));
+      context.stroke();
+    }
   }
 
   context.strokeStyle = "rgba(255,255,255,.48)";
@@ -724,30 +805,40 @@ function makeStyledTape(styleId: string, left = 240, top = 385) {
     new Line([8, 4, 145, 3], { stroke: "rgba(255,255,255,.38)", strokeWidth: 1, opacity: 0.7 }),
     new Line([7, 31, 146, 30], { stroke: "rgba(88,62,48,.16)", strokeWidth: 0.8, opacity: 0.55 }),
   ];
-  if (style.id === "gingham") {
+  if (style.pattern === "gingham") {
     for (let position = 10; position < 154; position += 20) {
       pieces.push(new Rect({ left: position, top: 0, width: 7, height: 34, fill: style.accent, opacity: 0.35 }));
     }
     pieces.push(new Rect({ left: 0, top: 13, width: 154, height: 7, fill: style.accent, opacity: 0.35 }));
-  } else if (style.id === "sunny") {
-    for (let position = 12; position < 154; position += 24) {
-      pieces.push(new Circle({ left: position, top: 11, radius: 5, fill: style.accent, opacity: 0.65 }));
+  } else if (style.pattern === "dot" || style.pattern === "micro-dot" || style.pattern === "scatter-dot") {
+    const radius = style.pattern === "micro-dot" ? 2.2 : 4.6;
+    const spacing = style.pattern === "micro-dot" ? 16 : 23;
+    for (let position = 10; position < 154; position += spacing) {
+      const rowOffset = style.pattern === "scatter-dot" && Math.floor(position / spacing) % 2 ? 7 : 0;
+      pieces.push(new Circle({ left: position, top: 7 + rowOffset, radius, fill: style.accent, opacity: 0.68 }));
+      if (style.pattern !== "scatter-dot") pieces.push(new Circle({ left: position + spacing / 2, top: 22 - rowOffset, radius: radius * 0.72, fill: style.accent, opacity: 0.58 }));
     }
-  } else if (style.id === "sky") {
+  } else if (style.pattern === "line") {
     pieces.push(new Line([0, 10, 154, 10], { stroke: style.accent, strokeWidth: 2, opacity: 0.55 }));
     pieces.push(new Line([0, 25, 154, 25], { stroke: style.accent, strokeWidth: 2, opacity: 0.55 }));
+  } else if (style.pattern === "stripe") {
+    for (let position = 0; position < 154; position += 20) {
+      pieces.push(new Rect({ left: position, top: 0, width: 8, height: 34, fill: style.accent, opacity: 0.14, angle: 8 }));
+    }
   }
-  pieces.push(new Textbox(style.label, {
-    left: 14,
-    top: 11,
-    width: 126,
-    fontFamily: "Georgia, serif",
-    fontSize: 9,
-    fontWeight: 700,
-    charSpacing: 120,
-    textAlign: "center",
-    fill: "rgba(75,54,43,.68)",
-  }));
+  if (style.label) {
+    pieces.push(new Textbox(style.label, {
+      left: 14,
+      top: 11,
+      width: 126,
+      fontFamily: "Georgia, serif",
+      fontSize: 9,
+      fontWeight: 700,
+      charSpacing: 120,
+      textAlign: "center",
+      fill: "rgba(75,54,43,.68)",
+    }));
+  }
   return decorateObject(new Group(pieces, {
     left,
     top,
@@ -1207,6 +1298,118 @@ async function templateScannedMaterial(
       shadow: physicalShadow(kind === "tape" ? "tape" : "paper", `scan-fallback:${assetId}`),
     }), kind);
   }
+}
+
+function finishOpacity(finish: MaterialFinish) {
+  if (finish === "washi") return 0.82;
+  if (finish === "vellum") return 0.9;
+  if (finish === "pet-matte") return 0.94;
+  return 0.99;
+}
+
+function finishDepth(finish: MaterialFinish): MaterialDepth {
+  if (finish === "washi" || finish === "vellum" || finish === "pet-matte" || finish === "pet-gloss") return "tape";
+  if (finish === "synthetic") return "raised";
+  return "paper";
+}
+
+async function templateGridAtlasPiece({
+  source,
+  crop,
+  left,
+  top,
+  width,
+  height,
+  angle = 0,
+  finish,
+  kind,
+  seed,
+}: {
+  source: string;
+  crop: NormalizedCrop;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  angle?: number;
+  finish: MaterialFinish;
+  kind: JournalObject["journalKind"];
+  seed: string;
+}) {
+  try {
+    const image = await FabricImage.fromURL(source);
+    const sourceWidth = image.width || 1;
+    const sourceHeight = image.height || 1;
+    const cropWidth = sourceWidth * crop.width;
+    const cropHeight = sourceHeight * crop.height;
+    const scale = Math.min(width / cropWidth, height / cropHeight);
+    image.set({
+      left: left + width / 2,
+      top: top + height / 2,
+      originX: "center",
+      originY: "center",
+      width: cropWidth,
+      height: cropHeight,
+      cropX: sourceWidth * crop.x,
+      cropY: sourceHeight * crop.y,
+      scaleX: scale,
+      scaleY: scale,
+      angle,
+      opacity: finishOpacity(finish),
+      shadow: physicalShadow(finishDepth(finish), seed),
+    });
+    return decorateObject(image, kind);
+  } catch {
+    return decorateObject(new Rect({
+      left,
+      top,
+      width,
+      height,
+      angle,
+      fill: finish === "washi" || finish === "vellum" ? "rgba(242,232,218,.72)" : "rgba(247,238,220,.94)",
+      shadow: physicalShadow(finishDepth(finish), `${seed}:fallback`),
+    }), kind);
+  }
+}
+
+function templateLifestyleSticker(id: LifestyleStickerId, left: number, top: number, size: number, angle = 0) {
+  const sticker = LIFESTYLE_STICKERS.find((item) => item.id === id) ?? LIFESTYLE_STICKERS[0];
+  return templateGridAtlasPiece({
+    source: LIFESTYLE_STICKER_ATLAS,
+    crop: gridCrop(sticker.column, sticker.row, 4, 4),
+    left,
+    top,
+    width: size,
+    height: size,
+    angle,
+    finish: "synthetic",
+    kind: "sticker",
+    seed: `lifestyle:${id}:${left}:${top}`,
+  });
+}
+
+function templateCraftMaterial(
+  id: CraftMaterialId,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  angle = 0,
+  kind: JournalObject["journalKind"] = "decor",
+) {
+  const material = CRAFT_MATERIALS.find((item) => item.id === id) ?? CRAFT_MATERIALS[0];
+  return templateGridAtlasPiece({
+    source: CRAFT_MATERIAL_ATLAS,
+    crop: gridCrop(material.column, material.row, 3, 4),
+    left,
+    top,
+    width,
+    height,
+    angle,
+    finish: material.finish,
+    kind,
+    seed: `craft:${id}:${left}:${top}`,
+  });
 }
 
 async function autoJournalPhotoFrame(
@@ -2486,6 +2689,86 @@ async function buildPageTemplate(canvas: Canvas, templateId: TemplateId, date: s
       makeDoodleArrow(487, 603, 108, "#66635f"),
       templateText("01  /  keep the ordinary", { left: 62, top: 714, width: 180, fontFamily: "Georgia, serif", fontSize: 8, fontWeight: 700, fill: "#9d9790", charSpacing: 65 }),
       decorateObject(new Line([101, 721, 555, 721], { stroke: "#d8d2ca", strokeWidth: 1, strokeDashArray: [2, 6] }), "decor"),
+    );
+  }
+
+  if (templateId === "picnic") {
+    const variationSeed = `${templateId}:${date}`;
+    const mainPhotoPose = { left: 62, top: 188, angle: -2.2 + handmadeOffset(variationSeed, "main-angle", 0.7) };
+    const cakePhotoPose = { left: 365, top: 315, angle: 2.6 + handmadeOffset(variationSeed, "cake-angle", 0.8) };
+    const [mainPhoto, cakePhoto, ginghamWashi, coralWashi, blueWashi, matchaSticker, cherrySticker, bowSticker, starsSticker] = await Promise.all([
+      templatePhotoFrame({ ...mainPhotoPose, width: 226, height: 198, source: TEMPLATE_CONTACT_SHEET, cropRegion: CONTACT_SHEET_CROPS.flowers, focusX: 0.52, focusY: 0.48, border: 7 }),
+      templatePhotoFrame({ ...cakePhotoPose, width: 168, height: 146, source: TEMPLATE_CONTACT_SHEET, cropRegion: CONTACT_SHEET_CROPS.cake, focusX: 0.5, focusY: 0.52, border: 6 }),
+      templateCraftMaterial("blush-gingham-washi", 31, 135, 292, 164, -1.4, "decor"),
+      templateCraftMaterial("coral-dot-washi", 330, 116, 236, 116, 3.5, "tape"),
+      templateCraftMaterial("blue-stripe-washi", 46, 493, 235, 111, -3.2, "tape"),
+      templateLifestyleSticker("iced-matcha", 430, 137, 116, -1),
+      templateLifestyleSticker("cherry-lemon", 69, 382, 122, -8),
+      templateLifestyleSticker("gingham-bow", 250, 414, 104, 6),
+      templateLifestyleSticker("sparkle-stars", 271, 67, 96, 4),
+    ]);
+    canvas.add(
+      makeAmbientPaperLight("pastel"),
+      ...makePaperImperfections(variationSeed, "pastel"),
+      ginghamWashi,
+      coralWashi,
+      blueWashi,
+      makePhotoMat(mainPhotoPose.left - 8, mainPhotoPose.top - 8, 243, 215, mainPhotoPose.angle),
+      mainPhoto,
+      makePhotoSurface(mainPhotoPose.left, mainPhotoPose.top, 226, 198, mainPhotoPose.angle, `${variationSeed}:main-surface`, "warm"),
+      makePhotoMat(cakePhotoPose.left - 7, cakePhotoPose.top - 7, 183, 161, cakePhotoPose.angle),
+      cakePhoto,
+      makePhotoSurface(cakePhotoPose.left, cakePhotoPose.top, 168, 146, cakePhotoPose.angle, `${variationSeed}:cake-surface`, "warm"),
+      templateText("彩波点点", { left: 48, top: 54, width: 230, fontSize: 40, fontWeight: 600, fill: "#d76562", angle: -1 }),
+      templateText("PICNIC DOTS / LITTLE TREASURES", { left: 53, top: 108, width: 318, fontFamily: TEMPLATE_SANS_FONT, fontSize: 8, fontWeight: 700, fill: "#71969a", charSpacing: 125 }),
+      starsSticker,
+      matchaSticker,
+      cherrySticker,
+      bowSticker,
+      templateText("SUN-KISSED", { left: 353, top: 270, width: 178, fontFamily: "Georgia, serif", fontSize: 13, fontWeight: 700, fill: "#597c7d", charSpacing: 95, angle: 2 }),
+      ...templateHandwrittenLines("把喜欢的颜色铺开，\n草莓、冰饮和晒过太阳的花，\n拼成今天软软的一页。", { left: 72, top: 525, width: 208, fontSize: 16, lineHeight: 1.7, fill: "#625a52", angle: -2 }, `${variationSeed}:picnic-note`),
+      makePaperSticker("memo").set({ left: 305, top: 535, angle: 1.2, scaleX: 1.12, scaleY: 1.14 }),
+      ...templateHandwrittenLines("TODAY'S LIST\n01  带一块小蛋糕\n02  记住云的形状\n03  傍晚再慢慢回家", { left: 338, top: 570, width: 215, fontSize: 13, lineHeight: 1.63, fill: "#67594f", angle: 1.2 }, `${variationSeed}:picnic-list`),
+      templateText(date, { left: 405, top: 735, width: 150, fontFamily: TEMPLATE_SANS_FONT, fontSize: 8, fill: "#8d7d70", charSpacing: 65, textAlign: "right" }),
+    );
+  }
+
+  if (templateId === "pet-summer") {
+    const variationSeed = `${templateId}:${date}`;
+    const catPhotoPose = { left: 54, top: 172, angle: -1.5 + handmadeOffset(variationSeed, "cat-angle", 0.6) };
+    const [catPhoto, petFrame, floralFilm, sageLabel, mintWashi, catSticker, puppySticker, pearSticker, tvSticker] = await Promise.all([
+      templatePhotoFrame({ ...catPhotoPose, width: 236, height: 224, source: TEMPLATE_CONTACT_SHEET, cropRegion: CONTACT_SHEET_CROPS.cat, focusX: 0.55, focusY: 0.55, border: 7 }),
+      templateCraftMaterial("rainbow-frame-pet", 306, 99, 268, 166, 2.4, "decor"),
+      templateCraftMaterial("floral-film", 273, 405, 292, 168, -1.3, "decor"),
+      templateCraftMaterial("sage-pulp-label", 45, 485, 255, 157, -2.5, "decor"),
+      templateCraftMaterial("mint-dot-washi", 61, 146, 220, 108, -5, "tape"),
+      templateLifestyleSticker("fluffy-cat", 390, 130, 150, 3),
+      templateLifestyleSticker("cream-puppy", 431, 586, 122, -3),
+      templateLifestyleSticker("green-pear", 303, 594, 106, 6),
+      templateLifestyleSticker("retro-tv", 69, 642, 103, -4),
+    ]);
+    canvas.add(
+      makeAmbientPaperLight("quiet"),
+      ...makePaperImperfections(variationSeed, "pastel"),
+      makePaperCrease(44, 451, 525, -1),
+      mintWashi,
+      makePhotoMat(catPhotoPose.left - 9, catPhotoPose.top - 9, 254, 242, catPhotoPose.angle),
+      catPhoto,
+      makePhotoSurface(catPhotoPose.left, catPhotoPose.top, 236, 224, catPhotoPose.angle, `${variationSeed}:cat-surface`, "cool"),
+      petFrame,
+      templateText("HEATWAVE", { left: 331, top: 126, width: 226, fontFamily: "Arial, sans-serif", fontSize: 25, fontWeight: 800, fill: "#637fa8", stroke: "#fffdf7", strokeWidth: 3, paintFirst: "stroke", charSpacing: 40, angle: 1 }),
+      templateText("夏日猫咪观察簿", { left: 331, top: 286, width: 226, fontSize: 25, fontWeight: 600, fill: "#4d685e", angle: 1.2 }),
+      ...templateHandwrittenLines("午后的光落在胡须上，\n它眯起眼睛，像是知道\n夏天应该慢一点。", { left: 335, top: 333, width: 205, fontSize: 15, lineHeight: 1.67, fill: "#56645e", angle: 1.2 }, `${variationSeed}:cat-note`),
+      catSticker,
+      floralFilm,
+      sageLabel,
+      templateText("SUMMER FILE / 02", { left: 72, top: 509, width: 190, fontFamily: "Georgia, serif", fontSize: 10, fontWeight: 700, fill: "#66775c", charSpacing: 120, angle: -2.5 }),
+      ...templateHandwrittenLines("今日观察\n耳朵被风吹动了三次\n喝水之后睡在窗边\n晚饭前追了一小会儿光", { left: 73, top: 545, width: 194, fontSize: 14, lineHeight: 1.62, fill: "#566050", angle: -2.5 }, `${variationSeed}:pet-observe`),
+      tvSticker,
+      pearSticker,
+      puppySticker,
+      makeStyledTape("coral-dot", 209, 700).set({ scaleX: 0.8, scaleY: 0.8, angle: -2 }),
+      templateText(date, { left: 402, top: 749, width: 154, fontFamily: TEMPLATE_SANS_FONT, fontSize: 8, fill: "#718078", charSpacing: 58, textAlign: "right" }),
     );
   }
 
@@ -3846,6 +4129,35 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     showToast("贴纸已放到纸上");
   };
 
+  const addLifestyleSticker = async (id: LifestyleStickerId) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    canvas.isDrawingMode = false;
+    const sticker = LIFESTYLE_STICKERS.find((item) => item.id === id) ?? LIFESTYLE_STICKERS[0];
+    const object = await templateLifestyleSticker(id, 226, 305, 168, -2 + handmadeOffset(id, "place-angle", 3));
+    canvas.add(object);
+    canvas.setActiveObject(object);
+    canvas.requestRenderAll();
+    setSelectedLabel(sticker.name);
+    setTool("sticker");
+    showToast(`「${sticker.name}」已贴到纸上`);
+  };
+
+  const addCraftMaterial = async (id: CraftMaterialId) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    canvas.isDrawingMode = false;
+    const material = CRAFT_MATERIALS.find((item) => item.id === id) ?? CRAFT_MATERIALS[0];
+    const tapeLike = material.finish === "washi" || material.finish === "pet-matte" || material.finish === "pet-gloss" || material.finish === "vellum";
+    const object = await templateCraftMaterial(id, 175, 325, 270, 168, handmadeOffset(id, "place-angle", 4), tapeLike ? "tape" : "sticker");
+    canvas.add(object);
+    canvas.setActiveObject(object);
+    canvas.requestRenderAll();
+    setSelectedLabel(material.name);
+    setTool(tapeLike ? "tape" : "sticker");
+    showToast(`${material.name} · ${material.note}`);
+  };
+
   const addPaperSticker = (templateId: string) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
@@ -5029,6 +5341,36 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                 )}
               </section>
               <section className="panel-section">
+                <div className="section-title"><span>材质贴纸</span><small>和纸 · PET · 合成纸</small></div>
+                <div className="craft-material-grid">
+                  {CRAFT_MATERIALS.map((material) => (
+                    <button type="button" key={material.id} className={`craft-material-card finish-${material.finish}`} onClick={() => void addCraftMaterial(material.id)} aria-label={`添加${material.name}`}>
+                      <i style={{
+                        backgroundImage: `url(${CRAFT_MATERIAL_ATLAS})`,
+                        backgroundSize: "300% 400%",
+                        backgroundPosition: `${material.column * 50}% ${material.row * (100 / 3)}%`,
+                      }} />
+                      <span><b>{material.name}</b><small>{material.note}</small></span>
+                    </button>
+                  ))}
+                </div>
+                <p className="material-guide">和纸会透出底色，PET 保留雾光或镭射反射，合成纸与书写纸则拥有更厚的白边和纸面阴影。</p>
+              </section>
+              <section className="panel-section">
+                <div className="section-title"><span>生活小物贴纸</span><small>16 款 · 原创印刷感</small></div>
+                <div className="atlas-sticker-grid">
+                  {LIFESTYLE_STICKERS.map((sticker) => (
+                    <button type="button" key={sticker.id} onClick={() => void addLifestyleSticker(sticker.id)} aria-label={`添加${sticker.name}`} title={sticker.name}>
+                      <i style={{
+                        backgroundImage: `url(${LIFESTYLE_STICKER_ATLAS})`,
+                        backgroundSize: "400% 400%",
+                        backgroundPosition: `${sticker.column * (100 / 3)}% ${sticker.row * (100 / 3)}%`,
+                      }} />
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section className="panel-section">
                 <div className="section-title"><span>纸品贴纸</span><small>便签 · 票根 · 印章</small></div>
                 <div className="paper-sticker-grid">
                   {PAPER_STICKERS.map((sticker) => (
@@ -5039,7 +5381,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                 </div>
               </section>
               <section className="panel-section">
-                <div className="section-title"><span>今日小物</span><small>20 款 · 点击添加</small></div>
+                <div className="section-title"><span>快捷符号</span><small>20 款 · 轻量点缀</small></div>
                 <div className="sticker-grid">
                   {STICKERS.map((sticker) => (
                     <button type="button" key={sticker} onClick={() => addSticker(sticker)} aria-label={`添加贴纸 ${sticker}`}>{sticker}</button>
@@ -5047,10 +5389,10 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                 </div>
               </section>
               <section className="panel-section tape-section">
-                <div className="section-title"><span>纸胶带</span><small>6 款半透明纹样</small></div>
+                <div className="section-title"><span>纸胶带</span><small>12 款 · 彩波点点</small></div>
                 <div className="tape-library">
                   {TAPE_STYLES.map((tape) => (
-                    <button type="button" key={tape.id} className={`tape-swatch ${tape.id}`} style={{ backgroundColor: tape.color }} onClick={() => addTape(tape.id)}>{tape.label}</button>
+                    <button type="button" key={tape.id} className={`tape-swatch ${tape.id}`} style={{ backgroundColor: tape.color, backgroundImage: tape.preview, backgroundSize: tape.pattern.includes("dot") ? "18px 18px" : undefined }} onClick={() => addTape(tape.id)}>{tape.name}</button>
                   ))}
                 </div>
               </section>
@@ -5060,7 +5402,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
               <section className="panel-section template-intro">
                 <small>LAYOUT NOTES</small>
                 <h2>从一张好看的纸页开始</h2>
-                <p>十套版式与十种纸张一一对应；每套都有可替换的示例照片和贴纸留白。</p>
+                <p>十二套版式与十二种纸张一一对应；每套都有可替换的示例照片和不同材质的贴纸层次。</p>
                 <button type="button" className="auto-journal-entry" onClick={openAutoJournal}><span>✦</span><b>用 3–6 张照片一键成页</b><small>自动裁图、排版并加入真人手帐质感</small></button>
               </section>
               <section className="panel-section">
