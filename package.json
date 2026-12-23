@@ -1,7 +1,10 @@
 {
   "name": "shiyue-journal",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "本地优先、支持 AI 辅助生成的拟真数字手帐应用",
+  "author": "拾页",
   "private": true,
+  "main": "desktop/main.cjs",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -9,11 +12,19 @@
     "dev": "vinext dev",
     "build": "vinext build",
     "build:pages": "vite build --config vite.pages.config.ts",
+    "build:desktop": "vite build --config vite.desktop.config.ts",
+    "desktop:run": "npm run build:desktop && electron .",
+    "desktop:smoke": "node desktop/run-smoke.cjs",
+    "desktop:app-smoke": "npm run build:desktop && node desktop/run-app-smoke.cjs",
+    "desktop:package-smoke": "node desktop/run-packaged-smoke.cjs",
+    "desktop:installed-smoke": "node desktop/run-installed-smoke.cjs",
+    "dist:win": "node desktop/build-win.cjs",
     "start": "vinext start",
-    "start:self-host": "node self-host/server.mjs",
+    "start:self-host": "node --experimental-sqlite self-host/server.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "test:self-host": "npm run build && node --test tests/self-host.test.mjs",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern pages-dist --ignore-pattern .vinext",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern pages-dist --ignore-pattern desktop-dist --ignore-pattern release --ignore-pattern .vinext",
+    "typecheck": "tsc --noEmit --incremental false",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
@@ -29,6 +40,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",
+    "@cloudflare/workers-types": "^4.20260702.1",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
@@ -36,6 +48,8 @@
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.26",
     "drizzle-kit": "0.31.10",
+    "electron": "^45.1.0",
+    "electron-builder": "^26.18.0",
     "eslint": "9.39.4",
     "eslint-config-next": "16.2.6",
     "react-server-dom-webpack": "19.2.6",
@@ -45,5 +59,45 @@
     "vite": "8.0.13",
     "wrangler": "4.92.0"
   },
-  "type": "module"
+  "type": "module",
+  "build": {
+    "appId": "com.shiyue.journal",
+    "productName": "拾页",
+    "asar": true,
+    "npmRebuild": false,
+    "files": [
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "desktop/storage.cjs",
+      "desktop/library.cjs",
+      "desktop/models.cjs",
+      "desktop/assets/**/*",
+      "desktop-dist/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Shiyue-Setup-${version}-${arch}.${ext}"
+    }
+  }
 }

@@ -45,6 +45,8 @@ next-env.d.ts
 *.tsbuildinfo
 /dist/
 /pages-dist/
+/desktop-dist/
+/release/
 /.wrangler/
 /outputs/
 /work/

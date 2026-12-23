@@ -6,9 +6,11 @@ import { spawn } from "node:child_process";
 import test from "node:test";
 
 const projectRoot = new URL("../", import.meta.url);
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+const sqliteArgs = nodeMajor === 22 && nodeMinor < 13 ? ["--experimental-sqlite"] : [];
 
 function startServer(dataDir) {
-  const child = spawn(process.execPath, ["self-host/server.mjs"], {
+  const child = spawn(process.execPath, [...sqliteArgs, "self-host/server.mjs"], {
     cwd: projectRoot,
     env: {
       ...process.env,

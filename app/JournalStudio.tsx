@@ -25,6 +25,7 @@ import {
   Textbox,
   Triangle,
 } from "fabric";
+import { layoutJournal, type PhotoFrame as AutoJournalFrame, type Sheet } from "./journalLayout";
 import type { BackgroundRemovalPipeline } from "@huggingface/transformers";
 import {
   normalizeJournalPlan,
@@ -231,35 +232,12 @@ type JournalObject = FabricObject & {
   journalCropMode?: boolean;
   journalOriginalWidth?: number;
   journalOriginalHeight?: number;
+  journalLink?: string;
+  journalAnchor?: boolean;
 };
 
 type TemplateId = "slow" | "travel" | "cafe" | "reading" | "week" | "collage" | "field" | "archive" | "candy" | "quiet" | "picnic" | "pet-summer";
 type AutoJournalMoodId = JournalPlanRequest["mood"];
-
-type AutoJournalFrame = {
-  id: string;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  angle: number;
-  tone: "warm" | "cool" | "neutral";
-  role: JournalLayoutPhoto["role"];
-  caption: string;
-  captionPlacement: NonNullable<JournalLayoutPhoto["captionPlacement"]>;
-};
-
-type AutoJournalCaptionLayout = {
-  frameId: string;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  fontSize: number;
-  lines: string[];
-  placement: NonNullable<JournalLayoutPhoto["captionPlacement"]>;
-  angle: number;
-};
 
 type AutoJournalCandidate = {
   id: string;
@@ -267,8 +245,8 @@ type AutoJournalCandidate = {
   note: string;
   plan: JournalLayoutPlan;
   source: "ai" | "local";
-  frames: AutoJournalFrame[];
-  previewFrames: Array<{ id: string; left: number; top: number; width: number; height: number; angle: number; role: JournalLayoutPhoto["role"] }>;
+  sheets: { canvas: CanvasJSON; preview: string }[];
+  stickers: Map<string,string>;
 };
 
 type StorageHealth = {
@@ -283,6 +261,10 @@ const CUSTOM_PROPS = [
   "journalCropMode",
   "journalOriginalWidth",
   "journalOriginalHeight",
+  "journalLink",
+  "journalAnchor",
+  "selectable",
+  "evented",
 ];
 
 const INITIAL_PAGES: JournalPage[] = [
@@ -408,13 +390,24 @@ function loadBackgroundRemover(onProgress: (progress: number) => void) {
   if (import.meta.env.SSR) return Promise.reject(new Error("Background removal is browser-only"));
   if (!backgroundRemoverPromise) {
     backgroundRemoverPromise = import("@huggingface/transformers").then(async ({ env, pipeline }) => {
-      env.allowRemoteModels = true;
-      env.allowLocalModels = false;
+      const isDesktop = typeof window !== "undefined" && Boolean(window.shiyueDesktop);
+      env.allowRemoteModels = !isDesktop;
+      env.allowLocalModels = isDesktop;
+      if (isDesktop) {
+        env.localModelPath = "./models/";
+        const runtime = env.backends.onnx.wasm;
+        if (!runtime) throw new Error("Missing offline runtime");
+        runtime.wasmPaths = new URL("./runtime/",window.location.href).href;
+        runtime.numThreads = 1;
+      }
       const remover = await pipeline("background-removal", BACKGROUND_MODEL, {
         device: "wasm",
         dtype: "q8",
-        progress_callback: (event: { progress?: number }) => {
-          if (typeof event.progress === "number") onProgress(Math.round(event.progress));
+        progress_callback: (event: unknown) => {
+          const progress = event && typeof event === "object" && "progress" in event
+            ? (event as { progress?: unknown }).progress
+            : undefined;
+          if (typeof progress === "number") onProgress(Math.round(progress));
         },
       });
       return remover as BackgroundRemovalPipeline;
@@ -449,11 +442,27 @@ function scopedStorageKey(baseKey: string, scope: string) {
   return `${baseKey}:${scope}`;
 }
 
+function desktopStorageKey(storeName: string, key: string) {
+  return `indexed-store:${storeName}:${key}`;
+}
+
+function desktopStorage() {
+  return typeof window !== "undefined" ? window.shiyueDesktop?.storage : undefined;
+}
+
 function notifyLocalChange() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("shiyue:local-change"));
 }
 
 async function readWorkspace(scope: string, allowLegacy = false): Promise<WorkspaceRecord | null> {
+  const desktop = desktopStorage();
+  if (desktop) {
+    const scoped = await desktop.get(desktopStorageKey(STORE_NAME, scopedStorageKey(WORKSPACE_KEY, scope))) as WorkspaceRecord | null;
+    if (scoped || !allowLegacy) return scoped;
+    const legacy = await desktop.get(desktopStorageKey(STORE_NAME, WORKSPACE_KEY)) as WorkspaceRecord | null;
+    if (legacy) await writeWorkspace(legacy, scope);
+    return legacy;
+  }
   if (typeof indexedDB === "undefined") return null;
   const db = await openDatabase();
   const scoped = await new Promise<WorkspaceRecord | null>((resolve, reject) => {
@@ -478,6 +487,12 @@ async function readWorkspace(scope: string, allowLegacy = false): Promise<Worksp
 }
 
 async function writeWorkspace(record: WorkspaceRecord, scope: string): Promise<void> {
+  const desktop = desktopStorage();
+  if (desktop) {
+    await desktop.set(desktopStorageKey(STORE_NAME, scopedStorageKey(WORKSPACE_KEY, scope)), record);
+    notifyLocalChange();
+    return;
+  }
   if (typeof indexedDB === "undefined") return;
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
@@ -491,6 +506,14 @@ async function writeWorkspace(record: WorkspaceRecord, scope: string): Promise<v
 }
 
 async function readCollection<T>(storeName: string, scope: string, allowLegacy = false): Promise<T[]> {
+  const desktop = desktopStorage();
+  if (desktop) {
+    const scoped = await desktop.get(desktopStorageKey(storeName, scopedStorageKey("all", scope))) as T[] | null;
+    if (scoped !== null || !allowLegacy) return scoped ?? [];
+    const legacy = await desktop.get(desktopStorageKey(storeName, "all")) as T[] | null;
+    if (legacy?.length) await writeCollection(storeName, legacy, scope);
+    return legacy ?? [];
+  }
   if (typeof indexedDB === "undefined") return [];
   const db = await openDatabase();
   const scoped = await new Promise<T[] | null>((resolve, reject) => {
@@ -515,6 +538,12 @@ async function readCollection<T>(storeName: string, scope: string, allowLegacy =
 }
 
 async function writeCollection<T>(storeName: string, items: T[], scope: string): Promise<void> {
+  const desktop = desktopStorage();
+  if (desktop) {
+    await desktop.set(desktopStorageKey(storeName, scopedStorageKey("all", scope)), items);
+    notifyLocalChange();
+    return;
+  }
   if (typeof indexedDB === "undefined") return;
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
@@ -775,6 +804,11 @@ function paperIdFromPage(page: JournalPage) {
   return PAPER_STYLES[0].id;
 }
 
+async function loadVerifiedPage(canvas:Canvas, snapshot:CanvasJSON) {
+  await canvas.loadFromJSON(snapshot);
+  if (!Array.isArray(snapshot.objects) || snapshot.objects.length !== canvas.size()) throw new Error("Incomplete canvas");
+}
+
 function serializeCanvas(canvas: Canvas, paperStyleId: string) {
   const paper = PAPER_STYLES.find((item) => item.id === paperStyleId) ?? PAPER_STYLES[0];
   const texturedBackground = canvas.backgroundColor;
@@ -899,7 +933,7 @@ function makePaperSticker(templateId: string) {
   return decorateObject(object, "sticker");
 }
 
-function createBlankPage(canvas: Canvas, date: string, paperStyleId = PAPER_STYLES[0].id) {
+function createBlankPage(canvas: Canvas, date: string, paperStyleId: string = PAPER_STYLES[0].id) {
   applyPaperStyle(canvas, paperStyleId);
   const dateText = decorateObject(
     new Textbox(date, {
@@ -921,7 +955,7 @@ function createBlankPage(canvas: Canvas, date: string, paperStyleId = PAPER_STYL
   canvas.requestRenderAll();
 }
 
-function createSamplePage(canvas: Canvas, paperStyleId = PAPER_STYLES[0].id) {
+function createSamplePage(canvas: Canvas, paperStyleId: string = PAPER_STYLES[0].id) {
   applyPaperStyle(canvas, paperStyleId);
 
   const title = decorateObject(
@@ -1490,16 +1524,6 @@ async function autoJournalSticker(source: string, frame: AutoJournalFrame, shado
   return decorateObject(image, "sticker");
 }
 
-const AUTO_REGIONS: Record<JournalPhotoRegion, { x: number; y: number }> = {
-  "top-left": { x: 0.08, y: 0.18 },
-  "top-right": { x: 0.61, y: 0.17 },
-  "middle-left": { x: 0.07, y: 0.43 },
-  center: { x: 0.34, y: 0.37 },
-  "middle-right": { x: 0.61, y: 0.41 },
-  "bottom-left": { x: 0.09, y: 0.60 },
-  "bottom-right": { x: 0.59, y: 0.59 },
-};
-
 function makeLocalJournalPlan(
   profiles: JournalPhotoProfile[],
   moodId: AutoJournalMoodId,
@@ -1562,44 +1586,50 @@ function makeLocalJournalPlan(
   };
 }
 
-function makeJournalPlanVariants(
-  preferred: JournalLayoutPlan,
-  profiles: JournalPhotoProfile[],
-  moodId: AutoJournalMoodId,
-  title: string,
-  seed: string,
-  allowSticker: boolean,
-  source: "ai" | "local",
-  generateCopy = true,
-): AutoJournalCandidate[] {
-  const airy = makeLocalJournalPlan(profiles, moodId, title, `${seed}:airy`, allowSticker, generateCopy);
-  const story = makeLocalJournalPlan(profiles, moodId, title, `${seed}:story`, allowSticker, generateCopy);
-  const collage = makeLocalJournalPlan(profiles, moodId, title, `${seed}:collage`, allowSticker, generateCopy);
-  airy.layoutStyle = "airy";
-  airy.decorationDensity = "light";
-  story.layoutStyle = "story";
-  story.decorationDensity = "medium";
-  collage.layoutStyle = "collage";
-  collage.decorationDensity = "medium";
-  const copyByPhoto = new Map(preferred.photos.map((photo) => [photo.id, {
-    caption: photo.caption,
-    captionPlacement: photo.captionPlacement,
-  }]));
-  [airy, story, collage].forEach((plan) => {
-    plan.title = preferred.title;
-    plan.subtitle = preferred.subtitle;
-    plan.notes = preferred.notes;
-    plan.photos = plan.photos.map((photo) => ({ ...photo, ...copyByPhoto.get(photo.id) }));
-  });
-  const candidates = [
-    { id: "recommended", name: "智能推荐", note: "主次清晰，照片与留白更均衡", plan: preferred, source },
-    { id: "airy", name: "轻盈留白", note: "画面更松弛，适合安静日常", plan: airy, source: "local" as const },
-    { id: "collage", name: "故事拼贴", note: "节奏更丰富，适合旅行与多图", plan: profiles.length <= 3 ? story : collage, source: "local" as const },
-  ];
-  return candidates.map((candidate) => {
-    const frames = compileJournalFrames(candidate.plan, profiles, journalPlanSeed(candidate.plan));
-    return { ...candidate, frames, previewFrames: buildPlanPreview(frames) };
-  });
+async function makeJournalPlanVariants(
+  plan: JournalLayoutPlan, photos: MaterialAsset[], profiles: JournalPhotoProfile[], mood: AutoJournalMoodId,
+  date: string, source: "ai" | "local", stickers: Map<string,string>,
+): Promise<AutoJournalCandidate[]> {
+  await Promise.allSettled([
+    document.fonts.load('300 16px "LXGW WenKai"', "今天慢慢收好"),
+    document.fonts.load('600 31px "Noto Serif SC Variable"', plan.title),
+  ]);
+  await document.fonts.ready;
+  const context = document.createElement("canvas").getContext("2d")!;
+  const widths = new Map<string,number>();
+  const measure = (text:string, size:number) => {
+    const key = size + text;
+    if (!widths.has(key)) {
+      context.font = "300 " + size + "px " + TEMPLATE_HAND_FONT;
+      widths.set(key, context.measureText(text).width);
+    }
+    return widths.get(key)!;
+  };
+  const variants = [
+    {id:"recommended", name:"智能推荐", note:"突出主图", style:plan.layoutStyle, density:plan.decorationDensity},
+    {id:"airy", name:plan.layoutStyle === "airy" ? "错落主次" : "轻盈留白", note:plan.layoutStyle === "airy" ? "大小有别" : "留出呼吸感", style:plan.layoutStyle === "airy" ? "asymmetric" : "airy", density:"light"},
+    {id:"collage", name:plan.layoutStyle === "collage" ? "日记叙事" : "故事拼贴", note:"沿画面读故事", style:plan.layoutStyle === "collage" ? "story" : "collage", density:"medium"},
+  ] as const;
+  const candidates: AutoJournalCandidate[] = [];
+  for (const variant of variants) {
+    const next = {...plan,layoutStyle:variant.style,decorationDensity:variant.density};
+    const layouts = layoutJournal(next,profiles,measure);
+    const sheets = [];
+    for (const [index, layout] of layouts.entries()) {
+      const surface = new Canvas(document.createElement("canvas"), {
+        width:PAGE_WIDTH, height:PAGE_HEIGHT, renderOnAddRemove:false, enableRetinaScaling:false,
+      });
+      try {
+        const paper = await buildAutoJournalPage(surface,photos,profiles,next,stickers,mood,date,layout,index,layouts.length);
+        surface.renderAll();
+        sheets.push({canvas:serializeCanvas(surface,paper.id),preview:surface.toDataURL({format:"jpeg",quality:.9,multiplier:1})});
+      } finally {
+        await surface.dispose();
+      }
+    }
+    candidates.push({...variant,plan:next,source,sheets,stickers});
+  }
+  return candidates;
 }
 
 function formatBytes(value: number) {
@@ -1608,245 +1638,27 @@ function formatBytes(value: number) {
   return `${Math.max(0.1, value / 1024 ** 2).toFixed(1)} MB`;
 }
 
+function removeJournalElement(canvas:Canvas, active:JournalObject) {
+  const peers = active.journalAnchor && active.journalLink ? canvas.getObjects().filter(item =>
+    item !== active && (item as JournalObject).journalLink === active.journalLink && !(item instanceof Textbox)) : [];
+  canvas.remove(active,...peers);
+}
+
 function journalPlanSeed(plan: JournalLayoutPlan) {
   return `auto-journal:${plan.layoutStyle}:${plan.photos.map((photo) => `${photo.id}:${photo.role}:${photo.region}:${photo.size}`).join("|")}`;
 }
 
-function buildPlanPreview(frames: AutoJournalFrame[]) {
-  return frames.map((frame) => ({
-    id: frame.id,
-    left: frame.left / PAGE_WIDTH * 100,
-    top: frame.top / PAGE_HEIGHT * 100,
-    width: frame.width / PAGE_WIDTH * 100,
-    height: frame.height / PAGE_HEIGHT * 100,
-    angle: frame.angle,
-    role: frame.role,
-  }));
-}
-
-function frameSizeForPhoto(photo: JournalLayoutPhoto, profile: JournalPhotoProfile, photoCount: number) {
-  const roleWidth = photo.role === "hero" ? (photoCount <= 3 ? 292 : 250) : photo.role === "sticker" ? 118 : photo.size === "small" ? 138 : 178;
-  const aspect = Math.max(0.68, Math.min(1.48, profile.aspect));
-  let width = roleWidth;
-  let height = width / aspect;
-  const maxHeight = photo.role === "hero" ? 238 : photo.role === "sticker" ? 145 : 183;
-  if (height > maxHeight) {
-    height = maxHeight;
-    width = height * aspect;
-  }
-  return { width, height };
-}
-
-function overlapArea(
-  a: { left: number; top: number; width: number; height: number },
-  b: { left: number; top: number; width: number; height: number },
-) {
-  const overlapWidth = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
-  const overlapHeight = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
-  return overlapWidth * overlapHeight;
-}
-
-function paddedLayoutRect(rect: { left: number; top: number; width: number; height: number }, padding: number) {
-  return {
-    left: rect.left - padding,
-    top: rect.top - padding,
-    width: rect.width + padding * 2,
-    height: rect.height + padding * 2,
-  };
-}
-
-function wrapJournalCopy(value: string, maxCharacters: number) {
-  const text = value.replace(/\s+/g, " ").trim();
-  if (!text) return [];
-  const lines: string[] = [];
-  let current = "";
-  for (const character of [...text]) {
-    current += character;
-    const punctuationBreak = /[，。！？；、,.!?;]/.test(character) && current.length >= Math.ceil(maxCharacters * 0.58);
-    if (current.length >= maxCharacters || punctuationBreak) {
-      lines.push(current.trim());
-      current = "";
-    }
-  }
-  if (current.trim()) lines.push(current.trim());
-  return lines;
-}
-
-function compileJournalCaptionLayouts(frames: AutoJournalFrame[], seed: string) {
-  const safe = { left: 42, right: PAGE_WIDTH - 42, top: 122, bottom: 638 };
-  const roleOrder: Record<JournalLayoutPhoto["role"], number> = { hero: 0, support: 1, detail: 2, sticker: 3 };
-  const captionFrames = [...frames]
-    .filter((frame) => frame.caption.trim())
-    .sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
-  const occupiedPhotos = frames.map((frame) => paddedLayoutRect(frame, frame.role === "sticker" ? 5 : 11));
-  const occupiedCaptions: AutoJournalCaptionLayout[] = [];
-  const placements: Array<Exclude<AutoJournalCaptionLayout["placement"], "auto">> = ["below", "right", "above", "left"];
-
-  for (const frame of captionFrames) {
-    const preferred = frame.captionPlacement === "auto" ? undefined : frame.captionPlacement;
-    const fontSize = frame.role === "hero" ? 11.4 : frame.role === "support" ? 10.4 : frame.role === "detail" ? 9.8 : 9.2;
-    let best: AutoJournalCaptionLayout | undefined;
-    let bestPenalty = Number.POSITIVE_INFINITY;
-
-    for (const placement of placements) {
-      const horizontal = placement === "above" || placement === "below";
-      const width = horizontal
-        ? Math.max(126, Math.min(frame.role === "hero" ? 198 : 174, frame.width + 24))
-        : frame.role === "hero" ? 146 : 124;
-      const charactersPerLine = Math.max(9, Math.floor(width / (fontSize * 0.96)));
-      const lines = wrapJournalCopy(frame.caption, charactersPerLine);
-      const height = Math.max(18, lines.length * fontSize * 1.52 + 3);
-      const alignments = horizontal ? [-0.08, 0.36, 0.72] : [-0.1, 0.34, 0.68];
-
-      for (const alignment of alignments) {
-        const rawLeft = placement === "left"
-          ? frame.left - width - 13
-          : placement === "right"
-            ? frame.left + frame.width + 13
-            : frame.left + (frame.width - width) * alignment;
-        const rawTop = placement === "above"
-          ? frame.top - height - 11
-          : placement === "below"
-            ? frame.top + frame.height + 10
-            : frame.top + (frame.height - height) * alignment;
-        const left = Math.max(safe.left, Math.min(safe.right - width, rawLeft));
-        const top = Math.max(safe.top, Math.min(safe.bottom - height, rawTop));
-        const candidate: AutoJournalCaptionLayout = {
-          frameId: frame.id,
-          left,
-          top,
-          width,
-          height,
-          fontSize,
-          lines,
-          placement,
-          angle: frame.angle * 0.22 + handmadeOffset(seed, `caption:${frame.id}:${placement}:${alignment}`, 0.62),
-        };
-        const photoOverlap = occupiedPhotos.reduce((sum, photo) => sum + overlapArea(candidate, photo), 0);
-        const captionOverlap = occupiedCaptions.reduce((sum, caption) => sum + overlapArea(candidate, paddedLayoutRect(caption, 5)), 0);
-        const movedDistance = Math.abs(left - rawLeft) + Math.abs(top - rawTop);
-        const preferencePenalty = preferred && placement !== preferred ? 520 : 0;
-        const sideVarietyPenalty = occupiedCaptions.filter((caption) => caption.placement === placement).length * 90;
-        const penalty = photoOverlap * 12 + captionOverlap * 16 + movedDistance * 2.2 + preferencePenalty + sideVarietyPenalty
-          + seededUnit(`${seed}:caption-tie:${frame.id}:${placement}:${alignment}`) * 16;
-        if (penalty < bestPenalty) {
-          bestPenalty = penalty;
-          best = candidate;
-        }
-      }
-    }
-    if (best) occupiedCaptions.push(best);
-  }
-  return occupiedCaptions;
-}
-
-function rotatedFrameBounds(frame: AutoJournalFrame, padding = 0) {
-  const radians = Math.abs(frame.angle) * Math.PI / 180;
-  const cos = Math.abs(Math.cos(radians));
-  const sin = Math.abs(Math.sin(radians));
-  const width = frame.width + padding * 2;
-  const height = frame.height + padding * 2;
-  return {
-    width: width * cos + height * sin,
-    height: width * sin + height * cos,
-  };
-}
-
-function clampRotatedFrame(frame: AutoJournalFrame, safe: { left: number; right: number; top: number; bottom: number }) {
-  const padding = frame.role === "sticker" ? 6 : 13;
-  const bounds = rotatedFrameBounds(frame, padding);
-  const unrotatedCenterX = frame.left + frame.width / 2;
-  const unrotatedCenterY = frame.top + frame.height / 2;
-  const centerX = Math.max(safe.left + bounds.width / 2, Math.min(safe.right - bounds.width / 2, unrotatedCenterX));
-  const centerY = Math.max(safe.top + bounds.height / 2, Math.min(safe.bottom - bounds.height / 2, unrotatedCenterY));
-  return {
-    ...frame,
-    left: centerX - frame.width / 2,
-    top: centerY - frame.height / 2,
-  };
-}
-
-function fitFabricObjectWithinPage(object: FabricObject, margin = 24) {
-  object.setCoords();
-  const bounds = object.getBoundingRect();
-  let deltaX = 0;
-  let deltaY = 0;
-  if (bounds.left < margin) deltaX = margin - bounds.left;
-  else if (bounds.left + bounds.width > PAGE_WIDTH - margin) deltaX = PAGE_WIDTH - margin - bounds.left - bounds.width;
-  if (bounds.top < margin) deltaY = margin - bounds.top;
-  else if (bounds.top + bounds.height > PAGE_HEIGHT - margin) deltaY = PAGE_HEIGHT - margin - bounds.top - bounds.height;
-  if (deltaX || deltaY) {
-    object.set({ left: (object.left ?? 0) + deltaX, top: (object.top ?? 0) + deltaY });
-    object.setCoords();
-  }
-  return { x: deltaX, y: deltaY };
-}
-
-function compileJournalFrames(
-  plan: JournalLayoutPlan,
-  profiles: JournalPhotoProfile[],
-  seed: string,
-) {
-  const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
-  const frames: AutoJournalFrame[] = [];
-  const safe = { left: 40, right: PAGE_WIDTH - 40, top: 132, bottom: PAGE_HEIGHT - 170 };
-  const roleOrder: Record<JournalLayoutPhoto["role"], number> = { hero: 0, support: 1, detail: 2, sticker: 3 };
-  const orderedPhotos = [...plan.photos].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
-  for (const item of orderedPhotos) {
-    const profile = profileById.get(item.id);
-    if (!profile) continue;
-    const size = frameSizeForPhoto(item, profile, profiles.length);
-    const region = AUTO_REGIONS[item.region];
-    const anchor = item.role === "sticker"
-      ? frames.find((frame) => frame.id === item.anchorTo) ?? frames.find((frame) => frame.role === "hero")
-      : undefined;
-    const desiredLeft = anchor
-      ? anchor.left + anchor.width - size.width * 0.28
-      : region.x * PAGE_WIDTH;
-    const desiredTop = anchor
-      ? anchor.top + anchor.height - size.height * 0.36
-      : region.y * PAGE_HEIGHT;
-    let candidate: AutoJournalFrame | undefined;
-    let bestPenalty = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 28; attempt += 1) {
-      const spreadX = attempt === 0 ? 0 : 34 + attempt * 2.8;
-      const spreadY = attempt === 0 ? 0 : 27 + attempt * 2.1;
-      const left = Math.max(safe.left, Math.min(safe.right - size.width,
-        desiredLeft + handmadeOffset(seed, `${item.id}:x:${attempt}`, anchor ? spreadX * 0.45 : spreadX),
-      ));
-      const top = Math.max(safe.top, Math.min(safe.bottom - size.height,
-        desiredTop + handmadeOffset(seed, `${item.id}:y:${attempt}`, anchor ? spreadY * 0.45 : spreadY),
-      ));
-      const next = clampRotatedFrame({
-        id: item.id,
-        left,
-        top,
-        width: size.width,
-        height: size.height,
-        angle: handmadeOffset(seed, `${item.id}:angle`, item.role === "sticker" ? 7.5 : 3.2),
-        tone: item.treatment,
-        role: item.role,
-        caption: item.caption,
-        captionPlacement: item.captionPlacement ?? "auto",
-      }, safe);
-      const overlap = frames.reduce((sum, frame) => {
-        const allowed = item.role === "sticker" ? size.width * size.height * 0.26 : 0;
-        return sum + Math.max(0, overlapArea(next, frame) - allowed);
-      }, 0);
-      const edgePenalty = (Math.abs(left - desiredLeft) + Math.abs(top - desiredTop)) * 0.08;
-      const penalty = overlap + edgePenalty;
-      if (penalty < bestPenalty) {
-        bestPenalty = penalty;
-        candidate = next;
-      }
-      if (penalty < 36) break;
-    }
-    if (candidate) frames.push(candidate);
-  }
-  return frames;
-}
-
 async function requestAiJournalPlan(request: JournalPlanRequest, fallback: JournalLayoutPlan) {
+  const desktopModels = window.shiyueDesktop?.models;
+  if (desktopModels) {
+    try {
+      const result = await desktopModels.plan(request);
+      if (!result.ok) return { plan: fallback, source: "local" as const, reason: result.code, message: result.message };
+      return { plan: normalizeJournalPlan(result.plan, request, fallback), source: "ai" as const };
+    } catch {
+      return { plan: fallback, source: "local" as const, reason: "unavailable" };
+    }
+  }
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 32_000);
   try {
@@ -1881,13 +1693,11 @@ async function buildAutoJournalPage(
   generatedStickers: Map<string, string>,
   moodId: AutoJournalMoodId,
   date: string,
-  plannedFrames?: AutoJournalFrame[],
+  layout: Sheet, sheetIndex: number, sheetCount: number,
 ) {
   const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
-  const photoCount = Math.max(3, Math.min(6, photos.length));
-  const seed = `${journalPlanSeed(plan)}:${mood.id}:${date}`;
-  const placedFrames = (plannedFrames ?? compileJournalFrames(plan, profiles, journalPlanSeed(plan)))
-    .map((frame) => clampRotatedFrame(frame, { left: 40, right: PAGE_WIDTH - 40, top: 132, bottom: PAGE_HEIGHT - 170 }));
+  const seed = journalPlanSeed(plan) + ":" + mood.id + ":" + date + ":" + sheetIndex;
+  const placedFrames = layout.frames;
   const photoById = new Map(photos.map((photo) => [photo.id, photo]));
   const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
   await Promise.allSettled([
@@ -1903,16 +1713,15 @@ async function buildAutoJournalPage(
       ? autoJournalSticker(sticker, frame)
       : autoJournalPhotoFrame(photo.dataUrl, frame, `${seed}:frame:${index}`, profileById.get(frame.id)?.focus);
   }));
-  photoObjects.forEach((object, index) => {
-    const shift = fitFabricObjectWithinPage(object);
-    if (!shift.x && !shift.y) return;
-    placedFrames[index] = {
-      ...placedFrames[index],
-      left: placedFrames[index].left + shift.x,
-      top: placedFrames[index].top + shift.y,
-    };
+  const captionLayouts = layout.captions;
+  const link = (object: JournalObject, id: string, anchor = false) => {
+    object.journalLink = id;
+    object.journalAnchor = anchor;
+  };
+  photoObjects.forEach((object,index) => {
+    if (!(object instanceof FabricImage)) throw new Error("Photo unavailable");
+    link(object,placedFrames[index].id,true);
   });
-  const captionLayouts = compileJournalCaptionLayouts(placedFrames, seed);
   const framedPhotos = placedFrames.filter((frame) => frame.role !== "sticker" || !generatedStickers.has(frame.id));
   const mats = framedPhotos.map((frame, index) => makePhotoMat(
     frame.left - 8 + handmadeOffset(seed, `mat:${index}:left`, 0.8),
@@ -1931,48 +1740,37 @@ async function buildAutoJournalPage(
     `${seed}:surface:${index}`,
     frame.tone,
   ));
-  const heroFrame = placedFrames.find((frame) => frame.role === "hero") ?? placedFrames[0];
-  const supportFrame = [...placedFrames].reverse().find((frame) => frame.role !== "sticker" && frame.id !== heroFrame?.id) ?? heroFrame;
-  const scrapLeft = Math.max(28, Math.min(PAGE_WIDTH - 270, (heroFrame?.left ?? 48) - 24));
-  const scrapRight = Math.max(310, Math.min(PAGE_WIDTH - 244, (supportFrame?.left ?? 350) - 18));
-  const scrapTop = Math.max(106, (heroFrame?.top ?? 144) - 30);
-  const secondScrapTop = Math.max(112, (supportFrame?.top ?? 158) - 24);
-  const topScraps = mood.id === "cream"
-    ? await Promise.all([
-      templateScannedMaterial("gingham", scrapLeft, scrapTop, 248, 136, -1.2 + handmadeOffset(seed, "scrap-a", 1.4), "decor", 0.84),
-      templateScannedMaterial("blueStripe", scrapRight, secondScrapTop, 226, 112, 1.2 + handmadeOffset(seed, "scrap-b", 1.4), "decor", 0.82),
-    ])
-    : mood.id === "cool"
-      ? await Promise.all([
-        templateScannedMaterial("blueStripe", scrapLeft, scrapTop, 216, 112, -1.7 + handmadeOffset(seed, "scrap-a", 1.2), "decor", 0.74),
-        templateScannedMaterial("cream", scrapRight, secondScrapTop, 224, 126, 1.1 + handmadeOffset(seed, "scrap-b", 1.2), "decor", 0.76),
-      ])
-      : mood.id === "travel"
-        ? await Promise.all([
-          templateScannedMaterial("ticket", scrapRight, Math.max(96, secondScrapTop - 14), 194, 92, 3.8 + handmadeOffset(seed, "scrap-a", 2), "sticker", 0.94),
-          templateScannedMaterial("receipt", Math.min(PAGE_WIDTH - 90, (supportFrame?.left ?? 480) + (supportFrame?.width ?? 120) - 36), Math.min(500, (supportFrame?.top ?? 320) + 36), 76, 156, -3.4 + handmadeOffset(seed, "scrap-b", 1.6), "sticker", 0.88),
-        ])
-        : await Promise.all([
-          templateScannedMaterial("oldBook", scrapLeft, scrapTop, 248, 142, -1.1 + handmadeOffset(seed, "scrap-a", 1.3), "decor", 0.84),
-          templateScannedMaterial("cream", scrapRight, secondScrapTop, 228, 132, 1.3 + handmadeOffset(seed, "scrap-b", 1.3), "decor", 0.78),
-        ]);
-  const tapeOneLeft = Math.max(46, Math.min(PAGE_WIDTH - 130, (heroFrame?.left ?? 100) + (heroFrame?.width ?? 180) * 0.23));
-  const tapeOneTop = Math.max(114, (heroFrame?.top ?? 150) - 16);
-  const tapeTwoLeft = Math.max(46, Math.min(PAGE_WIDTH - 130, (supportFrame?.left ?? 400) + (supportFrame?.width ?? 160) * 0.38));
-  const tapeTwoTop = Math.max(128, (supportFrame?.top ?? 420) - 13);
-  const tapes = mood.id === "cool"
-    ? await Promise.all([
-      templateScannedMaterial("sageTape", tapeOneLeft, tapeOneTop, 113, 28, 4 + handmadeOffset(seed, "tape-a", 3), "tape", 0.74),
-      templateScannedMaterial("peachTape", tapeTwoLeft, tapeTwoTop, 112, 27, -4 + handmadeOffset(seed, "tape-b", 3), "tape", 0.66),
-    ])
-    : await Promise.all([
-      templateScannedMaterial("peachTape", tapeOneLeft, tapeOneTop, 116, 29, 4 + handmadeOffset(seed, "tape-a", 3), "tape", 0.78),
-      templateScannedMaterial("sageTape", tapeTwoLeft, tapeTwoTop, 114, 28, -4 + handmadeOffset(seed, "tape-b", 3), "tape", 0.74),
-    ]);
-  const narrativeLines = plan.notes
-    .flatMap((note) => wrapJournalCopy(note, photoCount <= 3 ? 30 : 34))
-    .slice(0, 4);
-
+  framedPhotos.forEach((frame,index) => {
+    link(mats[index],frame.id);
+    link(surfaces[index],frame.id);
+  });
+  const decorated = framedPhotos.slice(0, plan.decorationDensity === "light" ? 1 : 2);
+  const topScraps = await Promise.all(decorated.map(async (frame, index) => {
+    const material = mood.id === "travel" ? "ticket" : mood.id === "vintage" ? "oldBook" :
+      mood.id === "cool" || index ? "blueStripe" : "gingham";
+    const width = Math.min(frame.width * .83, 194);
+    const height = Math.min(frame.height * .55, 106);
+    const scrap = await templateScannedMaterial(material,frame.left + width / 2 - 18,frame.top + height / 2 - 16,
+      width,height,frame.angle - 2,"decor",mood.id === "cool" ? .55 : .86);
+    link(scrap,frame.id);
+    return scrap;
+  }));
+  const tapes = await Promise.all(decorated.map(async (frame,index) => {
+    const tape = await templateScannedMaterial(index || mood.id === "cool" ? "sageTape" : "peachTape",
+      frame.left + frame.width * .55,frame.top - 6,Math.min(100,frame.width * .64),19,frame.angle + (index ? -4 : 3),"tape",.74);
+    link(tape,frame.id);
+    return tape;
+  }));
+  const title = plan.title.trim() || mood.defaultTitle;
+  const heading = templateText(title, {
+    left: 46, top: 32, width: 403,
+    fontFamily: mood.id === "travel" ? "Georgia, 'Songti SC', serif" : "'Noto Serif SC Variable', 'Songti SC', serif",
+    fontSize: 30, fontWeight: 600, fill: mood.id === "cool" ? "#46545a" : "#55433b",
+  });
+  while (heading.height > 44 && heading.fontSize > 16) {
+    heading.set("fontSize",heading.fontSize - 1);
+    heading.initDimensions();
+  }
   canvas.clear();
   applyPaperStyle(canvas, mood.paper);
   canvas.add(
@@ -1983,73 +1781,31 @@ async function buildAutoJournalPage(
     ...photoObjects,
     ...surfaces,
     ...tapes,
-    templateText(plan.title.trim() || mood.defaultTitle, {
-      left: 48,
-      top: 42,
-      width: 386,
-      fontFamily: mood.id === "travel" ? "Georgia, 'Songti SC', serif" : "'Noto Serif SC Variable', 'Songti SC', serif",
-      fontSize: plan.title.trim().length > 13 ? 25 : 31,
-      fontWeight: 600,
-      fill: mood.id === "cool" ? "#46545a" : mood.id === "travel" ? "#543a2a" : "#55433b",
-      angle: handmadeOffset(seed, "title-angle", 0.25),
+    heading,
+    templateText(plan.subtitle || mood.subtitle, {left:48,top:86,width:418,fontFamily:TEMPLATE_SANS_FONT,fontSize:8,fill:mood.accent,charSpacing:80}),
+    templateText(date, { left: 438, top: 50, width: 132, fontFamily:TEMPLATE_SANS_FONT,fontSize:10, fill:mood.accent,textAlign:"right" }),
+    ...templateHandwrittenLines(layout.notes.join("\n"), {
+      left:63,top:layout.noteTop,width:494,fontSize:13,lineHeight:1.58,fill:"#51463d",angle:-.22,
+    }, seed + ":note"),
+    templateText(sheetCount > 1 ? "0" + (sheetIndex + 1) + "   /   02" : "·", {
+      left:474,top:779,width:96,fontFamily:"Georgia, serif",fontSize:9,fill:mood.accent,textAlign:"right",
     }),
-    templateText(plan.subtitle || mood.subtitle, { left: 51, top: 91, width: 360, fontFamily: TEMPLATE_SANS_FONT, fontSize: 7, fontWeight: 700, fill: mood.accent, charSpacing: 105 }),
-    templateText(date, { left: 432, top: 52, width: 132, fontFamily: TEMPLATE_SANS_FONT, fontSize: 9, fontWeight: 700, fill: mood.accent, textAlign: "right", charSpacing: 42 }),
-    ...templateHandwrittenLines(narrativeLines.join("\n"), {
-      left: photoCount <= 3 ? 69 : 72,
-      top: photoCount <= 3 ? 655 : 674,
-      width: 430,
-      fontSize: photoCount <= 3 ? 14.2 : 12.5,
-      lineHeight: 1.54,
-      fill: mood.id === "cool" ? "#52595b" : mood.id === "travel" ? "#4f3828" : "#5d514a",
-      angle: -0.6 + handmadeOffset(seed, "hand-angle", 0.3),
-    }, `${seed}:handwriting`),
-    templateText(`${String(photoCount).padStart(2, "0")} SCENES · MADE FROM YOUR PHOTOS`, { left: 72, top: 754, width: 455, fontFamily: "Georgia, serif", fontSize: 7, fontStyle: "italic", fill: mood.accent, charSpacing: 52 }),
   );
-  captionLayouts.forEach((caption) => {
-    const frame = placedFrames.find((item) => item.id === caption.frameId);
-    if (frame) {
-      const connector = caption.placement === "above"
-        ? [caption.left + caption.width * 0.34, caption.top + caption.height + 2, caption.left + caption.width * 0.34, frame.top - 3]
-        : caption.placement === "below"
-          ? [caption.left + caption.width * 0.34, frame.top + frame.height + 3, caption.left + caption.width * 0.34, caption.top - 2]
-          : caption.placement === "left"
-            ? [caption.left + caption.width + 2, caption.top + caption.height * 0.42, frame.left - 3, caption.top + caption.height * 0.42]
-            : [frame.left + frame.width + 3, caption.top + caption.height * 0.42, caption.left - 2, caption.top + caption.height * 0.42];
-      canvas.add(decorateObject(new Line(connector, {
-        stroke: mood.id === "cool" ? "rgba(101,113,120,.38)" : "rgba(113,96,86,.34)",
-        strokeWidth: 0.8,
-        strokeDashArray: [1.5, 3.5],
-      }), "decor"));
+  for (const caption of captionLayouts) {
+    const lines = templateHandwrittenLines(caption.lines.join("\n"), {
+      left:caption.left,top:caption.top,width:caption.width,fontSize:caption.fontSize,lineHeight:1.55,
+      fill:mood.id === "cool" ? "#45545b" : "#59483c",angle:caption.angle,
+    },seed + ":caption:" + caption.frameId);
+    for (const line of lines) {
+      link(line,caption.frameId);
+      if (line.textLines.length !== 1) throw new Error("Caption reflow");
     }
-    canvas.add(...templateHandwrittenLines(caption.lines.join("\n"), {
-      left: caption.left,
-      top: caption.top,
-      width: caption.width,
-      fontFamily: TEMPLATE_HAND_FONT,
-      fontSize: caption.fontSize,
-      lineHeight: 1.46,
-      fill: mood.id === "cool" ? "#657178" : mood.id === "travel" ? "#624934" : "#716056",
-      angle: caption.angle,
-    }, `${seed}:photo-caption:${caption.frameId}:${caption.placement}`));
-  });
-  if (mood.id === "travel") canvas.add(makePressedSprig(
-    seededUnit(`${seed}:sprig-side`) > 0.5 ? 518 : 38,
-    622 + handmadeOffset(seed, "sprig-y", 16),
-    0.72,
-    "#6f7557",
-  ));
-  if (mood.id === "vintage") canvas.add(makePaperSticker("stamp").set({
-    left: seededUnit(`${seed}:stamp-side`) > 0.5 ? 476 : 52,
-    top: 642 + handmadeOffset(seed, "stamp-y", 18),
-    angle: 6 + handmadeOffset(seed, "stamp-angle", 4),
-    scaleX: 0.78,
-    scaleY: 0.78,
-  }));
+    canvas.add(...lines);
+  }
   canvas.getObjects().forEach(refreshTemplateTextMetrics);
   canvas.discardActiveObject();
   canvas.requestRenderAll();
-  return mood;
+  return { ...mood, id: mood.paper };
 }
 
 function makePhotoMat(left: number, top: number, width: number, height: number, angle = 0, tone = "#fffdf7") {
@@ -2082,7 +1838,7 @@ function makePhotoSurface(
 ) {
   const pieces: FabricObject[] = [];
   const cast = tone === "warm" ? "rgba(227,176,132,.052)" : tone === "cool" ? "rgba(117,157,174,.045)" : "rgba(164,147,129,.032)";
-  pieces.push(new Rect({ left: 0, top: 0, width, height, fill: cast }));
+  pieces.push(new Rect({ left: 0, top: 0, originX:"left",originY:"top", width, height, fill: cast }));
 
   const topDepth = 2.2 + seededUnit(`${seed}:border-top`) * 2.2;
   const sideDepth = 2 + seededUnit(`${seed}:border-side`) * 2.4;
@@ -2979,6 +2735,25 @@ async function requestPhotoVision(photos: MaterialAsset[]) {
   const timeout = window.setTimeout(() => controller.abort(), 40_000);
   try {
     const compressedPhotos = await Promise.all(photos.map(compressPhotoForVision));
+    const desktopModels = window.shiyueDesktop?.models;
+    if (desktopModels) {
+      const result = await desktopModels.vision({ photos: compressedPhotos });
+      if (!result.ok) {
+        return {
+          analyses: [] as PhotoVisionAnalysis[],
+          source: "local" as const,
+          reason: result.code === "NOT_CONFIGURED" ? "not-configured" as const : "unavailable" as const,
+          message: result.message,
+        };
+      }
+      const analyses = normalizePhotoVisionResponse(
+        { photos: result.analyses },
+        photos.map((photo) => photo.id),
+      );
+      return analyses.length
+        ? { analyses, source: "qwen" as const }
+        : { analyses: [], source: "local" as const, reason: "unavailable" as const };
+    }
     const response = await fetch("/api/photo-vision", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3187,7 +2962,7 @@ function objectLabel(object: JournalObject | null) {
 
 export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const storageScope = initialUser ? `user:${initialUser.id}` : "guest";
-  const allowLegacyStorage = Boolean(initialUser) || (typeof window !== "undefined" && window.location.hostname === "localhost");
+  const allowLegacyStorage = Boolean(desktopStorage()) || Boolean(initialUser) || (typeof window !== "undefined" && window.location.hostname === "localhost");
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
   const fabricCanvasRef = useRef<Canvas | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -3200,9 +2975,10 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const fontsRef = useRef<SavedFont[]>([]);
   const activeIdRef = useRef(INITIAL_PAGES[0].id);
   const activeBookIdRef = useRef(INITIAL_BOOK.id);
-  const paperStyleRef = useRef(PAPER_STYLES[0].id);
+  const paperStyleRef = useRef<string>(PAPER_STYLES[0].id);
   const saveTimerRef = useRef<number | null>(null);
   const historyTimerRef = useRef<number | null>(null);
+  const spreadHistoryRef = useRef(new WeakMap<CanvasJSON, JournalPage>());
   const undoStackRef = useRef<CanvasJSON[]>([]);
   const redoStackRef = useRef<CanvasJSON[]>([]);
   const historyApplyingRef = useRef(false);
@@ -3210,8 +2986,12 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const replacingPhotoRef = useRef<FabricImage | null>(null);
   const pinchZoomRef = useRef<{ distance: number; zoom: number } | null>(null);
   const lastSerializedRef = useRef("");
+  const [generationMessage, setGenerationMessage] = useState("");
   const autoJournalProfilesRef = useRef<JournalPhotoProfile[]>([]);
   const autoJournalPreviousRef = useRef<{ canvas: CanvasJSON; paper: string } | null>(null);
+  const [readFailure, setReadFailure] = useState(false);
+  const [trash, setTrash] = useState<DeletedItem[]>([]);
+  const restoringRef = useRef(false);
   const localReadyRef = useRef(false);
   const cloudUploadTimerRef = useRef<number | null>(null);
   const cloudRevisionRef = useRef(0);
@@ -3236,7 +3016,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const [selectedAngle, setSelectedAngle] = useState(0);
   const [selectedFontFamily, setSelectedFontFamily] = useState(FONT_OPTIONS[0].family);
   const [selectedFontSize, setSelectedFontSize] = useState(30);
-  const [selectedPaperStyle, setSelectedPaperStyle] = useState(PAPER_STYLES[0].id);
+  const [selectedPaperStyle, setSelectedPaperStyle] = useState<string>(PAPER_STYLES[0].id);
   const [materials, setMaterials] = useState<MaterialAsset[]>([]);
   const [customFonts, setCustomFonts] = useState<SavedFont[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -3277,7 +3057,15 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(initialUser ? "checking" : "local-only");
   const [cloudBackup, setCloudBackup] = useState<CloudBackupMetadata | null>(null);
   const [cloudError, setCloudError] = useState("");
+  const [isDesktopSettingsOpen, setIsDesktopSettingsOpen] = useState(false);
+  const [desktopModelSettings, setDesktopModelSettings] = useState<DesktopModelSettings | null>(null);
+  const [visionApiKeyDraft, setVisionApiKeyDraft] = useState("");
+  const [plannerApiKeyDraft, setPlannerApiKeyDraft] = useState("");
+  const [desktopSettingsBusy, setDesktopSettingsBusy] = useState<"" | "save" | DesktopModelCapability>("");
+  const [desktopSettingsMessage, setDesktopSettingsMessage] = useState("");
+  const [desktopSystemStatus, setDesktopSystemStatus] = useState<DesktopSystemStatus | null>(null);
   const [toast, setToast] = useState("");
+  const isDesktopApp = typeof window !== "undefined" && Boolean(window.shiyueDesktop);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -3293,7 +3081,115 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     window.setTimeout(() => setToast(""), 2200);
   }, []);
 
+  useEffect(() => {
+    const desktop = window.shiyueDesktop;
+    if (!desktop) return;
+    let active = true;
+    void Promise.all([desktop.models.getSettings(), desktop.system.getStatus()]).then(([settings, status]) => {
+      if (!active) return;
+      setDesktopModelSettings(settings);
+      setDesktopSystemStatus(status);
+      if (!settings.vision.hasKey || !settings.planner.hasKey) setIsDesktopSettingsOpen(true);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const openDesktopSettings = async () => {
+    const desktop = window.shiyueDesktop;
+    if (!desktop) return;
+    setIsDesktopSettingsOpen(true);
+    setDesktopSettingsMessage("正在读取本机配置…");
+    try {
+      const [settings, status] = await Promise.all([desktop.models.getSettings(), desktop.system.getStatus()]);
+      setDesktopModelSettings(settings);
+      setDesktopSystemStatus(status);
+      setDesktopSettingsMessage("");
+    } catch {
+      setDesktopSettingsMessage("无法读取模型配置，请重新打开软件后再试");
+    }
+  };
+
+  const saveDesktopSettings = async (quiet = false) => {
+    const models = window.shiyueDesktop?.models;
+    if (!models || !desktopModelSettings) return false;
+    setDesktopSettingsBusy("save");
+    if (!quiet) setDesktopSettingsMessage("正在安全保存…");
+    try {
+      const result = await models.saveSettings({
+        vision: {
+          endpoint: desktopModelSettings.vision.endpoint,
+          model: desktopModelSettings.vision.model,
+          apiKey: visionApiKeyDraft || undefined,
+        },
+        planner: {
+          endpoint: desktopModelSettings.planner.endpoint,
+          model: desktopModelSettings.planner.model,
+          apiKey: plannerApiKeyDraft || undefined,
+        },
+      });
+      if (!result.ok || !result.settings) throw new Error(result.message || "保存失败");
+      setDesktopModelSettings(result.settings);
+      setVisionApiKeyDraft("");
+      setPlannerApiKeyDraft("");
+      if (!quiet) setDesktopSettingsMessage("配置已加密保存到这台电脑");
+      return true;
+    } catch (error) {
+      setDesktopSettingsMessage(error instanceof Error ? error.message : "配置保存失败");
+      return false;
+    } finally {
+      setDesktopSettingsBusy("");
+    }
+  };
+
+  const testDesktopModel = async (capability: DesktopModelCapability) => {
+    const models = window.shiyueDesktop?.models;
+    if (!models || !desktopModelSettings) return;
+    const saved = await saveDesktopSettings(true);
+    if (!saved) return;
+    setDesktopSettingsBusy(capability);
+    setDesktopSettingsMessage(capability === "vision" ? "正在发送内置测试图片…" : "正在验证结构化文案输出…");
+    try {
+      const result = await models.test(capability);
+      setDesktopSettingsMessage(result.message || (result.ok ? "连接正常" : "连接失败"));
+    } catch {
+      setDesktopSettingsMessage("连接测试失败，请检查网络后重试");
+    } finally {
+      setDesktopSettingsBusy("");
+    }
+  };
+
+  const clearDesktopModelKey = async (capability: DesktopModelCapability) => {
+    const models = window.shiyueDesktop?.models;
+    if (!models || !desktopModelSettings) return;
+    setDesktopSettingsBusy("save");
+    const result = await models.saveSettings({
+      vision: {
+        endpoint: desktopModelSettings.vision.endpoint,
+        model: desktopModelSettings.vision.model,
+        clearKey: capability === "vision",
+      },
+      planner: {
+        endpoint: desktopModelSettings.planner.endpoint,
+        model: desktopModelSettings.planner.model,
+        clearKey: capability === "planner",
+      },
+    });
+    if (result.settings) setDesktopModelSettings(result.settings);
+    setDesktopSettingsMessage(result.ok ? "API Key 已从本机安全存储中清除" : result.message || "清除失败");
+    setDesktopSettingsBusy("");
+  };
+
   const refreshStorageHealth = useCallback(async () => {
+    const desktop = desktopStorage();
+    if (desktop) {
+      try {
+        const stats = await desktop.stats();
+        setStorageHealth({ usage: stats.usage, quota: stats.quota, persisted: true });
+      } catch {
+        setStorageHealth(null);
+      }
+      return;
+    }
     if (!navigator.storage?.estimate) return;
     try {
       const [estimate, persisted] = await Promise.all([
@@ -3307,6 +3203,11 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   }, []);
 
   const requestPersistentStorage = async () => {
+    if (desktopStorage()) {
+      await refreshStorageHealth();
+      showToast("桌面版数据已持久保存到本机");
+      return;
+    }
     if (!navigator.storage?.persist) return;
     const granted = await navigator.storage.persist().catch(() => false);
     await refreshStorageHealth();
@@ -3338,12 +3239,12 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     } satisfies WorkspaceRecord;
   }, []);
 
-  const persistCanvas = useCallback(async (canvas: Canvas) => {
-    if (loadingRef.current) return;
+  const persistCanvas = useCallback(async (canvas: Canvas, includeAssets = false) => {
+    if (loadingRef.current || historyApplyingRef.current || !localReadyRef.current || restoringRef.current) return;
     const id = activeIdRef.current;
     const canvasJson = serializeCanvas(canvas, paperStyleRef.current);
     const serialized = JSON.stringify(canvasJson);
-    if (serialized === lastSerializedRef.current) {
+    if (!includeAssets && serialized === lastSerializedRef.current) {
       setSaveState("已保存到本机");
       return;
     }
@@ -3358,7 +3259,18 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     );
     pagesRef.current = next;
     setPages(next);
-    await writeWorkspace(syncActiveBook(next, id), storageScope);
+    try {
+      const workspace = syncActiveBook(next, id);
+      const storage = desktopStorage();
+      if (storage && includeAssets) {
+        await storage.saveAll({format:"shiyue-journal",version:2,workspace,materials:materialsRef.current,fonts:fontsRef.current});
+      } else {
+        await writeWorkspace(workspace, storageScope);
+      }
+    } catch (error) {
+      setSaveState("保存失败，请检查空间");
+      throw error;
+    }
     lastSerializedRef.current = serialized;
     setSaveState("已保存到本机");
     void refreshStorageHealth();
@@ -3396,14 +3308,14 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       scheduleHistory(canvas);
       setSaveState("保存中…");
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => void persistCanvas(canvas), 520);
+      saveTimerRef.current = window.setTimeout(() => void persistCanvas(canvas).catch(() => setSaveState("保存失败，请检查空间")), 520);
     },
     [persistCanvas, scheduleHistory],
   );
 
   const undoCanvas = useCallback(async () => {
     const canvas = fabricCanvasRef.current;
-    if (!canvas || undoStackRef.current.length <= 1 || historyApplyingRef.current) return;
+    if (!canvas || loadingRef.current || undoStackRef.current.length <= 1 || historyApplyingRef.current) return;
     if (historyTimerRef.current) window.clearTimeout(historyTimerRef.current);
     const current = undoStackRef.current.pop();
     if (current) redoStackRef.current.push(current);
@@ -3418,6 +3330,12 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       paperStyleRef.current = previousPaper;
       setSelectedPaperStyle(previousPaper);
       applyPaperStyle(canvas, previousPaper);
+      const continuation = current && spreadHistoryRef.current.get(current);
+      if (continuation) {
+        pagesRef.current = pagesRef.current.filter(page => page.id !== continuation.id);
+        setPages(pagesRef.current);
+        lastSerializedRef.current = "";
+      }
     } finally {
       historyApplyingRef.current = false;
     }
@@ -3430,7 +3348,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
   const redoCanvas = useCallback(async () => {
     const canvas = fabricCanvasRef.current;
-    if (!canvas || historyApplyingRef.current || redoStackRef.current.length === 0) return;
+    if (!canvas || loadingRef.current || historyApplyingRef.current || redoStackRef.current.length === 0) return;
     const next = redoStackRef.current.pop();
     if (!next) return;
     if (historyTimerRef.current) window.clearTimeout(historyTimerRef.current);
@@ -3442,6 +3360,14 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       paperStyleRef.current = nextPaper;
       setSelectedPaperStyle(nextPaper);
       applyPaperStyle(canvas, nextPaper);
+      const continuation = spreadHistoryRef.current.get(next);
+      if (continuation && !pagesRef.current.some(page=>page.id === continuation.id)) {
+        const pages = [...pagesRef.current];
+        pages.splice(pages.findIndex(page=>page.id === activeIdRef.current)+1,0,continuation);
+        pagesRef.current = pages;
+        setPages(pages);
+        lastSerializedRef.current = "";
+      }
     } finally {
       historyApplyingRef.current = false;
     }
@@ -3501,6 +3427,16 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       refreshLayerItems(canvas);
       scheduleSave(canvas);
     };
+    let linkedDrag: { target: JournalObject; left:number; top:number; peers:{item:FabricObject;left:number;top:number}[] } | undefined;
+    canvas.on("before:transform", ({transform}) => {
+      const target = transform.target as JournalObject;
+      linkedDrag = undefined;
+      if (!target.journalAnchor || !target.journalLink) return;
+      const peers = canvas.getObjects().filter(item => item !== target && (item as JournalObject).journalLink === target.journalLink)
+        .map(item => ({item,left:item.left,top:item.top}));
+      linkedDrag = {target,left:target.left,top:target.top,peers};
+    });
+    canvas.on("mouse:up", () => { linkedDrag = undefined; });
     const handleMoving = (event: { target?: FabricObject }) => {
       const target = event.target;
       if (!target) return;
@@ -3539,6 +3475,12 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         target.set({ left: (target.left ?? 0) + deltaX, top: (target.top ?? 0) + deltaY });
         target.setCoords();
       }
+      if (linkedDrag?.target === target) {
+        for (const {item,left,top} of linkedDrag.peers) {
+          item.set({left:left + target.left - linkedDrag.left,top:top + target.top - linkedDrag.top});
+          item.setCoords();
+        }
+      }
       setSnapGuides({ vertical, horizontal });
       updateSelectionPosition();
     };
@@ -3558,6 +3500,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     });
     canvas.on("mouse:up", () => setSnapGuides({}));
 
+    localReadyRef.current = false;
     const bootstrap = async () => {
       loadingRef.current = true;
       try {
@@ -3606,7 +3549,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         paperStyleRef.current = restoredPaper;
         setSelectedPaperStyle(restoredPaper);
         if (page.canvas) {
-          await canvas.loadFromJSON(page.canvas);
+          await loadVerifiedPage(canvas,page.canvas);
           migrateLegacyNoteGroup(canvas);
           enableRotationControls(canvas);
           applyPaperStyle(canvas, restoredPaper);
@@ -3617,22 +3560,25 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         }
         canvas.requestRenderAll();
         refreshLayerItems(canvas);
-        setSaveState("已保存到本机");
-        void refreshStorageHealth();
-      } catch {
-        createSamplePage(canvas, paperStyleRef.current);
-        setSaveState("仅在本次打开中保存");
-      } finally {
+        if (!alive) return;
         loadingRef.current = false;
         localReadyRef.current = true;
-        window.dispatchEvent(new Event("shiyue:local-ready"));
         resetCanvasHistory(canvas);
         scheduleSave(canvas);
+        window.dispatchEvent(new Event("shiyue:local-ready"));
+        void refreshStorageHealth();
+      } catch {
+        if (!alive) return;
+        loadingRef.current = true;
+        localReadyRef.current = false;
+        setSaveState("已停止写入");
+        setReadFailure(true);
       }
     };
     void bootstrap();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!localReadyRef.current || loadingRef.current || document.body.inert || document.querySelector('[aria-modal="true"]')) return;
       const active = canvas.getActiveObject();
       const target = event.target as HTMLElement | null;
       const isTyping = target?.matches("input, textarea, select, [contenteditable='true']")
@@ -3654,6 +3600,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       if (modifier && event.key.toLowerCase() === "d") {
         event.preventDefault();
         void active.clone(CUSTOM_PROPS).then((clone) => {
+          Object.assign(clone,{journalLink:undefined,journalAnchor:false});
           clone.set({ left: (active.left ?? 0) + 24, top: (active.top ?? 0) + 24 });
           canvas.add(clone);
           canvas.setActiveObject(clone);
@@ -3682,7 +3629,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         return;
       }
       if (event.key === "Delete" || event.key === "Backspace") {
-        canvas.remove(active);
+        removeJournalElement(canvas,active);
         canvas.discardActiveObject();
         canvas.requestRenderAll();
         handleSelection();
@@ -3863,7 +3810,24 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     };
   }, [initialUser, showToast, storageScope]);
 
+  const switchingRef = useRef(false);
   const switchPage = async (id: string) => {
+    if (switchingRef.current || loadingRef.current || historyApplyingRef.current) return;
+    switchingRef.current = true;
+    try {
+      await loadPage(id);
+    } catch {
+      if (loadingRef.current) {
+        localReadyRef.current = false;
+        setReadFailure(true);
+        setSaveState("已停止写入");
+      } else showToast("保存失败，已保留当前页面");
+    } finally {
+      switchingRef.current = false;
+    }
+  };
+
+  const loadPage = async (id: string) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas || id === activeIdRef.current) return;
     canvas.isDrawingMode = false;
@@ -3881,7 +3845,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     canvas.discardActiveObject();
     canvas.clear();
     if (page.canvas) {
-      await canvas.loadFromJSON(page.canvas);
+      await loadVerifiedPage(canvas,page.canvas);
       migrateLegacyNoteGroup(canvas);
       enableRotationControls(canvas);
       applyPaperStyle(canvas, nextPaper);
@@ -3919,7 +3883,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     canvas.discardActiveObject();
     canvas.clear();
     if (page.canvas) {
-      await canvas.loadFromJSON(page.canvas);
+      await loadVerifiedPage(canvas,page.canvas);
       migrateLegacyNoteGroup(canvas);
       enableRotationControls(canvas);
       applyPaperStyle(canvas, nextPaper);
@@ -3937,6 +3901,22 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   };
 
   const switchBook = async (bookId: string) => {
+    if (switchingRef.current || loadingRef.current || historyApplyingRef.current) return;
+    switchingRef.current = true;
+    try {
+      await openBook(bookId);
+    } catch {
+      if (loadingRef.current) {
+        localReadyRef.current = false;
+        setReadFailure(true);
+        setSaveState("已停止写入");
+      } else showToast("保存失败，已保留当前页面");
+    } finally {
+      switchingRef.current = false;
+    }
+  };
+
+  const openBook = async (bookId: string) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
     if (bookId === activeBookIdRef.current) {
@@ -4026,7 +4006,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       return;
     }
     const book = booksRef.current.find((item) => item.id === bookId);
-    if (!book || !window.confirm(`确定删除「${book.title}」吗？这本手帐里的页面也会一起删除。`)) return;
+    if (!book || !window.confirm(`确定删除「${book.title}」吗？${isDesktopApp ? "可在 AI 设置的回收站恢复。" : "这本手帐里的页面也会一起删除。"}`)) return;
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
     await persistCanvas(canvas);
@@ -4171,7 +4151,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     showToast("纸品贴纸已放到纸上");
   };
 
-  const addTape = (styleId = TAPE_STYLES[0].id) => {
+  const addTape = (styleId: string = TAPE_STYLES[0].id) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
     canvas.isDrawingMode = false;
@@ -4217,6 +4197,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     const canvas = fabricCanvasRef.current;
     if (canvas) canvas.isDrawingMode = false;
     setAutoJournalPhotos([]);
+    setGenerationMessage("");
     setAutoJournalMood("cream");
     setAutoJournalTitle(AUTO_JOURNAL_MOODS[0].defaultTitle);
     setAutoJournalContext("");
@@ -4251,6 +4232,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const chooseAutoJournalMood = (moodId: AutoJournalMoodId) => {
     const nextMood = AUTO_JOURNAL_MOODS.find((item) => item.id === moodId) ?? AUTO_JOURNAL_MOODS[0];
     const currentMood = AUTO_JOURNAL_MOODS.find((item) => item.id === autoJournalMood) ?? AUTO_JOURNAL_MOODS[0];
+    setAutoJournalCandidates([]);
     setAutoJournalMood(moodId);
     if (!autoJournalTitle.trim() || autoJournalTitle === currentMood.defaultTitle) setAutoJournalTitle(nextMood.defaultTitle);
   };
@@ -4271,6 +4253,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         addedAt: Date.now() + index,
         kind: "photo" as const,
       })));
+      setGenerationMessage("");
       setAutoJournalPhotos(selected);
       setAutoJournalCandidates([]);
       setAutoJournalVision({});
@@ -4357,6 +4340,8 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       journalImage.journalOriginalWidth = sourceWidth;
       journalImage.journalOriginalHeight = sourceHeight;
       journalImage.journalCropMode = true;
+      journalImage.journalAnchor = (replacement as JournalObject).journalAnchor;
+      journalImage.journalLink = (replacement as JournalObject).journalLink;
       canvas.remove(replacement);
       canvas.insertAt(layerIndex, image);
       canvas.setActiveObject(image);
@@ -4534,8 +4519,17 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       const dataUrl = realistic
         ? await renderCameraCapture(canvas, 3)
         : canvas.toDataURL({ format: "png", multiplier: 3 });
-      const link = document.createElement("a");
       const title = pagesRef.current.find((page) => page.id === activeIdRef.current)?.title ?? "我的手帐";
+      const desktopExport = window.shiyueDesktop?.export;
+      if (desktopExport) {
+        const result = await desktopExport.savePng({
+          dataUrl,
+          name: `${title}${realistic ? "-实拍感" : "-原图"}.png`,
+        });
+        if (!result.canceled) showToast(realistic ? "实拍感图片已经导出" : "3× 高清原图已经导出");
+        return;
+      }
+      const link = document.createElement("a");
       link.download = `${title}${realistic ? "-实拍感" : "-原图"}.png`;
       link.href = dataUrl;
       link.click();
@@ -4548,6 +4542,19 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
   const exportPdf = async () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
+    const desktopExport = window.shiyueDesktop?.export;
+    if (desktopExport) {
+      try {
+        showToast("正在生成 PDF…");
+        const dataUrl = canvas.toDataURL({ format: "png", multiplier: 2.4 });
+        const title = pagesRef.current.find((page) => page.id === activeIdRef.current)?.title ?? "我的手帐";
+        const result = await desktopExport.savePdf({ dataUrl, name: `${title}.pdf` });
+        if (!result.canceled) showToast("PDF 已经导出");
+      } catch {
+        showToast("PDF 导出失败，请稍后重试");
+      }
+      return;
+    }
     const printWindow = window.open("", "_blank", "width=900,height=1100");
     if (!printWindow) {
       showToast("浏览器拦截了打印窗口，请允许弹窗后重试");
@@ -4578,20 +4585,103 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     }
   };
 
+  const createBackupSnapshot = (): JournalBackup => ({
+    format: "shiyue-journal",
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    workspace: {
+      activeBookId: activeBookIdRef.current,
+      books: booksRef.current,
+    },
+    materials: materialsRef.current,
+    fonts: fontsRef.current,
+  });
+
+  useEffect(() => {
+    const desktopBackup = window.shiyueDesktop?.backup;
+    if (!desktopBackup) return;
+    let timer = 0;
+    let savedDay = "";
+    const saveDailySnapshot = () => {
+      const day = new Date().toLocaleDateString("sv-SE");
+      if (!localReadyRef.current || restoringRef.current || loadingRef.current || savedDay === day) return;
+      void desktopBackup.saveAutomatic(createBackupSnapshot()).then(() => {
+        savedDay = day;
+        return window.shiyueDesktop?.system.getStatus();
+      }).then(status => {
+        if (status) setDesktopSystemStatus(status);
+      }).catch(() => showToast("自动备份失败，请检查磁盘空间"));
+    };
+    const start = () => { timer = window.setTimeout(saveDailySnapshot, 2400); };
+    if (localReadyRef.current) start();
+    else window.addEventListener("shiyue:local-ready", start, { once:true });
+    const interval = window.setInterval(saveDailySnapshot, 60000);
+    window.addEventListener("focus", saveDailySnapshot);
+    return () => {
+      window.removeEventListener("focus", saveDailySnapshot);
+      window.removeEventListener("shiyue:local-ready", start);
+      window.clearInterval(interval);
+      window.clearTimeout(timer);
+    };
+  }, [showToast]);
+
+  const flushDesktop = useCallback(async () => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || !localReadyRef.current || loadingRef.current || restoringRef.current || historyApplyingRef.current) return false;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    const active = canvas.getActiveObject();
+    if (active instanceof Textbox && active.isEditing) active.exitEditing();
+    lastSerializedRef.current = "";
+    await persistCanvas(canvas,true);
+    return true;
+  }, [persistCanvas]);
+
+  useEffect(() => {
+    const storage = desktopStorage();
+    if (!storage) return;
+    storage.onClose(async () => {
+      document.body.inert = true;
+      return readFailure || await flushDesktop();
+    });
+    const report = () => setSaveState("操作失败，请检查本机数据");
+    window.addEventListener("unhandledrejection", report);
+    return () => {
+      storage.onClose(null);
+      window.removeEventListener("unhandledrejection", report);
+    };
+  }, [flushDesktop, readFailure]);
+
+  const replaceLibrary = async (operation: () => Promise<void>) => {
+    if (restoringRef.current || !window.confirm("将重新打开手帐库，当前内容会先保存。继续吗？")) return;
+    document.body.inert = true;
+    try {
+      if (!readFailure && !await flushDesktop()) throw new Error("Busy");
+      restoringRef.current = true;
+      await operation();
+      window.location.reload();
+    } catch {
+      restoringRef.current = false;
+      document.body.inert = false;
+      window.alert("操作未完成，请检查文件、磁盘空间或重复项目。原手帐库已保留。");
+    }
+  };
+
+  const refreshTrash = async () => setTrash(await desktopStorage()?.listTrash() ?? []);
   const exportBackup = async () => {
     const canvas = fabricCanvasRef.current;
-    if (canvas) await persistCanvas(canvas);
-    const backup: JournalBackup = {
-      format: "shiyue-journal",
-      version: 2,
-      exportedAt: new Date().toISOString(),
-      workspace: {
-        activeBookId: activeBookIdRef.current,
-        books: booksRef.current,
-      },
-      materials: materialsRef.current,
-      fonts: fontsRef.current,
-    };
+    if (!localReadyRef.current || loadingRef.current) return;
+    if (canvas) await persistCanvas(canvas).catch(() => undefined);
+    const backup = createBackupSnapshot();
+    const desktopBackup = window.shiyueDesktop?.backup;
+    if (desktopBackup) {
+      try {
+        const result = await desktopBackup.save(backup);
+        if (!result.canceled) showToast("全部手帐已经备份到你选择的位置");
+      } catch {
+        showToast("备份失败，请检查磁盘空间后重试");
+      }
+      return;
+    }
     const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -4602,11 +4692,9 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     showToast("全部手帐备份已经下载");
   };
 
-  const handleBackupImport = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const restoreBackupValue = async (value: unknown) => {
     try {
-      const backup = JSON.parse(await file.text()) as Partial<JournalBackup>;
+      const backup = value as Partial<JournalBackup>;
       if (
         backup.format !== "shiyue-journal" ||
         (backup.version !== 1 && backup.version !== 2) ||
@@ -4625,8 +4713,49 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       window.setTimeout(() => window.location.reload(), 700);
     } catch {
       showToast("无法恢复：请选择由拾页导出的备份文件");
+    }
+  };
+
+  const handleBackupImport = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      await restoreBackupValue(JSON.parse(await file.text()));
+    } catch {
+      showToast("无法恢复：请选择由拾页导出的备份文件");
     } finally {
       event.target.value = "";
+    }
+  };
+
+  const restoreDesktopBackup = async () => {
+    const desktopBackup = window.shiyueDesktop?.backup;
+    if (!desktopBackup) {
+      backupInputRef.current?.click();
+      return;
+    }
+    try {
+      const result = await desktopBackup.load();
+      if (result.canceled) return;
+      const backup = result.value as JournalBackup;
+      for (const material of backup.materials) await loadHtmlImage(material.dataUrl);
+      for (const font of backup.fonts) await new FontFace(font.family, "url(" + font.dataUrl + ")").load();
+      const pages = backup.workspace.books?.flatMap(book => book.pages) ?? backup.workspace.pages ?? [];
+      const probe = new Canvas(document.createElement("canvas"), { renderOnAddRemove:false });
+      try {
+        for (const page of pages) {
+          for (const record of [page, ...(page.versions ?? [])]) {
+            if (record.canvas) {
+              await loadVerifiedPage(probe,record.canvas);
+            }
+          }
+        }
+      } finally {
+        await probe.dispose();
+      }
+      await replaceLibrary(() => desktopBackup.restore(backup));
+    } catch {
+      showToast("无法恢复：备份文件可能已损坏或过大");
     }
   };
 
@@ -4816,6 +4945,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     if (!canvas || autoJournalPhotos.length < 3 || autoJournalPhotos.length > 6 || isGeneratingAutoJournal) return;
     const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === autoJournalMood) ?? AUTO_JOURNAL_MOODS[0];
     setIsGeneratingAutoJournal(true);
+    setGenerationMessage("");
     setAutoJournalStatus("正在理解照片的明暗、色彩与视觉重心…");
     try {
       const currentPage = pagesRef.current.find((page) => page.id === activeIdRef.current);
@@ -4855,22 +4985,27 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       const planned = await requestAiJournalPlan(request, fallback);
       autoJournalProfilesRef.current = profiles;
       autoJournalPreviousRef.current = { canvas: serializeCanvas(canvas, paperStyleRef.current), paper: paperStyleRef.current };
-      setAutoJournalCandidates(makeJournalPlanVariants(
-        planned.plan,
-        profiles,
-        autoJournalMood,
-        request.titleHint,
-        planSeed,
-        autoJournalAllowSticker,
-        planned.source,
-        autoJournalGenerateCopy,
-      ));
+      const stickers = new Map<string,string>();
+      const plan = structuredClone(planned.plan);
+      const target = plan.photos.find(item => item.role === "sticker");
+      const original = autoJournalPhotos.find(item => item.id === target?.id);
+      let stickerFailed = false;
+      if (target && original) {
+        setAutoJournalStatus("正在本机制作贴纸…");
+        try { stickers.set(original.id, await convertAutoJournalSticker(original,stickerOutline,setModelProgress)); }
+        catch { target.role = "detail"; stickerFailed = true; }
+      }
+      setAutoJournalStatus("正在测量文字、安排照片并渲染成片…");
+      const choices = await makeJournalPlanVariants(plan,autoJournalPhotos,profiles,autoJournalMood,date,planned.source,stickers);
+      setAutoJournalCandidates(choices);
+      window.requestAnimationFrame(()=>document.querySelector(".auto-plan-choices")?.scrollIntoView({block:"center"}));
+      setGenerationMessage([planned.source === "ai" ? "AI 文案与排版" : "本地排版","message" in planned ? planned.message : "",stickerFailed ? "抠图未完成，已保留原照片" : ""].filter(Boolean).join(" · "));
       setSelectedCandidateId("recommended");
       setAutoJournalStatus("");
       showToast(visionSource === "qwen" ? "已理解照片内容并准备 3 个方案" : "已用本地视觉准备 3 个方案");
     } catch {
       setAutoJournalCandidates([]);
-      showToast("照片分析失败，请换一组照片重试");
+      setGenerationMessage("未能生成完整预览，请检查照片或重试。当前页面已保留。");
     } finally {
       setIsGeneratingAutoJournal(false);
       setAutoJournalStatus("");
@@ -4885,32 +5020,23 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     const mood = AUTO_JOURNAL_MOODS.find((item) => item.id === autoJournalMood) ?? AUTO_JOURNAL_MOODS[0];
     const previous = autoJournalPreviousRef.current ?? { canvas: serializeCanvas(canvas, paperStyleRef.current), paper: paperStyleRef.current };
     setIsGeneratingAutoJournal(true);
+    const priorPages = pagesRef.current;
+    const priorBooks = booksRef.current;
+    const priorMaterials = materialsRef.current;
     setAutoJournalStatus("正在准备所选版式与纸面质感…");
     loadingRef.current = true;
     canvas.isDrawingMode = false;
     try {
       const currentPage = pagesRef.current.find((page) => page.id === activeIdRef.current);
       const date = currentPage?.date ?? "今天";
-      const generatedStickers = new Map<string, string>();
-      const selectedPlan = structuredClone(candidate.plan);
-      const stickerItem = selectedPlan.photos.find((photo) => photo.role === "sticker");
-      const stickerSource = stickerItem ? autoJournalPhotos.find((photo) => photo.id === stickerItem.id) : undefined;
-      if (stickerSource) {
-        setAutoJournalStatus("正在本机识别主体并制作一枚照片贴纸…");
-        try {
-          const stickerDataUrl = await convertAutoJournalSticker(stickerSource, stickerOutline, (progress) => {
-            setModelProgress(Math.round(progress));
-          });
-          generatedStickers.set(stickerSource.id, stickerDataUrl);
-        } catch {
-          selectedPlan.photos = selectedPlan.photos.map((photo) => (
-            photo.id === stickerSource.id ? { ...photo, role: "detail", size: "small" } : photo
-          ));
-        }
-      }
+      const generatedStickers = candidate.stickers;
       await createPageVersion("一键成页前", canvas);
-      setAutoJournalStatus("正在计算留白、避让碰撞并渲染纸面质感…");
-      await buildAutoJournalPage(canvas, autoJournalPhotos, profiles, selectedPlan, generatedStickers, autoJournalMood, date, candidate.frames);
+      setAutoJournalStatus("正在应用所选成片…");
+      await loadVerifiedPage(canvas,candidate.sheets[0].canvas);
+      enableRotationControls(canvas);
+      applyPaperStyle(canvas,mood.paper);
+      canvas.requestRenderAll();
+      refreshLayerItems(canvas);
       paperStyleRef.current = mood.paper;
       setSelectedPaperStyle(mood.paper);
       const materialIds = new Set(materialsRef.current.map((material) => material.id));
@@ -4930,16 +5056,30 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         const nextMaterials = [...newlyAdded, ...materialsRef.current];
         materialsRef.current = nextMaterials;
         setMaterials(nextMaterials);
-        await writeCollection(MATERIAL_STORE_NAME, nextMaterials, storageScope);
+        if (!desktopStorage()) await writeCollection(MATERIAL_STORE_NAME, nextMaterials, storageScope);
       }
       setSelectedLabel("未选择元素");
       setSelectedKind(undefined);
       setSelectionPosition(null);
-      undoStackRef.current = [previous.canvas, serializeCanvas(canvas, mood.paper)];
+      const applied = serializeCanvas(canvas, mood.paper);
+      const continuation = candidate.sheets[1];
+      if (continuation) {
+        const next = [...pagesRef.current];
+        const secondPage = {
+          id:"page-" + Date.now(),title:candidate.plan.title + " · 续",date,accent:mood.accent,
+          canvas:continuation.canvas,preview:continuation.preview,paperStyle:mood.paper,
+        };
+        next.splice(next.findIndex(page => page.id === activeIdRef.current) + 1,0,secondPage);
+        spreadHistoryRef.current.set(applied,secondPage);
+        pagesRef.current = next;
+        setPages(next);
+      }
+      undoStackRef.current = [previous.canvas, applied];
+      lastSerializedRef.current = "";
       redoStackRef.current = [];
       updateHistoryState();
       loadingRef.current = false;
-      await persistCanvas(canvas);
+      await persistCanvas(canvas,true);
       setIsAutoJournalOpen(false);
       setAutoJournalPhotos([]);
       setAutoJournalCandidates([]);
@@ -4953,13 +5093,24 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         ? `已应用 AI 的「${candidate.name}」方案`
         : `已应用「${candidate.name}」方案`);
     } catch {
+      if (desktopStorage()) {
+        materialsRef.current = priorMaterials;
+        setMaterials(priorMaterials);
+      }
+      pagesRef.current = priorPages;
+      setPages(priorPages);
+      booksRef.current = priorBooks;
+      setBooks(priorBooks);
       await canvas.loadFromJSON(previous.canvas);
+      refreshLayerItems(canvas);
+      setPageVersions(priorPages.find(page=>page.id === activeIdRef.current)?.versions ?? []);
       paperStyleRef.current = previous.paper;
+      resetCanvasHistory(canvas);
       setSelectedPaperStyle(previous.paper);
       applyPaperStyle(canvas, previous.paper);
       enableRotationControls(canvas);
       canvas.requestRenderAll();
-      showToast("生成失败，已恢复原页面，请重试");
+      setGenerationMessage("应用失败，已恢复原页面。请检查磁盘可用空间或重试。");
     } finally {
       loadingRef.current = false;
       setIsGeneratingAutoJournal(false);
@@ -4994,11 +5145,12 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
   const cropActive = () => {
     const canvas = fabricCanvasRef.current;
-    const active = canvas?.getActiveObject() as JournalObject | null;
-    if (!canvas || !(active instanceof FabricImage) || active.journalKind !== "photo") {
+    const activeObject = canvas?.getActiveObject();
+    if (!canvas || !(activeObject instanceof FabricImage) || (activeObject as JournalObject).journalKind !== "photo") {
       showToast("先选中一张照片");
       return;
     }
+    const active = activeObject as FabricImage & JournalObject;
     const displayedWidth = active.getScaledWidth();
     const originalWidth = active.journalOriginalWidth ?? active.width ?? 1;
     const originalHeight = active.journalOriginalHeight ?? active.height ?? 1;
@@ -5041,6 +5193,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
       return;
     }
     const clone = await active.clone(CUSTOM_PROPS);
+    Object.assign(clone,{journalLink:undefined,journalAnchor:false});
     clone.set({ left: (active.left ?? 0) + 24, top: (active.top ?? 0) + 24 });
     canvas.add(clone);
     canvas.setActiveObject(clone);
@@ -5057,7 +5210,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     if (action === "front") canvas.bringObjectToFront(active);
     if (action === "back") canvas.sendObjectBackwards(active);
     if (action === "delete") {
-      canvas.remove(active);
+      removeJournalElement(canvas,active);
       canvas.discardActiveObject();
       setSelectedLabel("未选择元素");
       setSelectionPosition(null);
@@ -5070,7 +5223,9 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
     const next = pagesRef.current.map((page) => (page.id === activePageId ? { ...page, title } : page));
     pagesRef.current = next;
     setPages(next);
-    void writeWorkspace(syncActiveBook(next, activePageId), storageScope);
+    const canvas = fabricCanvasRef.current;
+    lastSerializedRef.current = "";
+    if (canvas) scheduleSave(canvas);
   };
 
   const syncCloudNow = async (force = false) => {
@@ -5099,6 +5254,15 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
   return (
     <main className="journal-app">
+      {readFailure && <div className="settings-dialog-backdrop" style={{zIndex:99999}}>
+        <section className="settings-dialog" role="alertdialog" aria-modal="true" style={{padding:28}}>
+          <h2>手帐库读取失败，已停止写入</h2>
+          <p>请检查磁盘或素材文件。原数据已保留，可从 backups 文件夹选择备份恢复。</p>
+          <button type="button" onClick={() => window.location.reload()}>重新读取</button>
+          {isDesktopApp && <><button type="button" onClick={() => void window.shiyueDesktop?.system.openDataDirectory()}>打开数据目录</button>
+          <button type="button" onClick={() => void restoreDesktopBackup()}>从备份恢复</button></>}
+        </section>
+      </div>}
       <header className="topbar">
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true"><span>拾</span></div>
@@ -5120,7 +5284,11 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
         </div>
 
         <div className="topbar-actions">
-          {initialUser ? (
+          {isDesktopApp ? (
+            <button className="cloud-pill desktop-ai-pill" type="button" onClick={() => void openDesktopSettings()}>
+              <i />AI 设置
+            </button>
+          ) : initialUser ? (
             <button
               className={`cloud-pill cloud-${cloudStatus}`}
               type="button"
@@ -5581,13 +5749,13 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                   <div className="storage-health">
                     <div><span>本机已用</span><b>{formatBytes(storageHealth.usage)}<small> / {formatBytes(storageHealth.quota)}</small></b></div>
                     <i><span style={{ width: `${Math.min(100, storageHealth.quota ? storageHealth.usage / storageHealth.quota * 100 : 0)}%` }} /></i>
-                    <p>{storageHealth.persisted ? "浏览器已允许长期保留这些数据" : "建议定期下载完整备份，避免浏览器清理本地数据"}</p>
-                    {!storageHealth.persisted && <button type="button" onClick={() => void requestPersistentStorage()}>申请长期保留</button>}
+                    <p>{storageHealth.persisted ? (isDesktopApp ? "数据已持久保存到本机数据库" : "浏览器已允许长期保留这些数据") : "建议定期下载完整备份，避免浏览器清理本地数据"}</p>
+                    {!storageHealth.persisted && !isDesktopApp && <button type="button" onClick={() => void requestPersistentStorage()}>申请长期保留</button>}
                   </div>
                 )}
                 <div className="data-actions">
                   <button type="button" onClick={() => void exportBackup()}>↓ 备份全部手帐</button>
-                  <button type="button" onClick={() => backupInputRef.current?.click()}>↑ 恢复备份</button>
+                  <button type="button" onClick={() => void restoreDesktopBackup()}>↑ 恢复备份</button>
                 </div>
                 <p className="panel-help">备份包含所有手帐、页面、素材和自定义字体，换浏览器或电脑也能继续编辑。</p>
               </section>
@@ -5640,6 +5808,13 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
             <div className="auto-journal-body">
               <div className="auto-journal-photos">
+                {autoJournalCandidates.length > 0 ? <>
+                <div className="journal-proof">
+                  {autoJournalCandidates.find(item => item.id === selectedCandidateId)?.sheets.map((sheet,index) =>
+                    <img src={sheet.preview} key={index} alt={"成片预览 第 " + (index+1) + " 页"} />)}
+                </div>
+                <button className="journal-reselect" type="button" disabled={isGeneratingAutoJournal} onClick={()=>{setAutoJournalCandidates([]);setGenerationMessage("");}}>重新选择照片</button>
+                </> : <>
                 <div className="auto-journal-step"><span>01</span><div><b>选择照片</b><small>一次选择 3–6 张，生成后仍可逐张替换</small></div></div>
                 {autoJournalPhotos.length > 0 ? (
                   <div className="auto-photo-grid" aria-label={`已选择 ${autoJournalPhotos.length} 张照片`}>
@@ -5666,6 +5841,7 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                   </button>
                 )}
                 <p className={`auto-photo-count ${autoJournalPhotos.length >= 3 ? "ready" : ""}`}><b>{autoJournalPhotos.length}</b> / 6 张{autoJournalPhotos.length > 0 && autoJournalPhotos.length < 3 ? ` · 至少还需要 ${3 - autoJournalPhotos.length} 张` : autoJournalPhotos.length >= 3 ? " · 可以生成" : ""}</p>
+                </>}
               </div>
 
               <div className="auto-journal-settings">
@@ -5681,21 +5857,21 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
                 <label className="auto-title-field" htmlFor="auto-journal-page-title">
                   <span>标题线索</span>
-                  <input id="auto-journal-page-title" maxLength={22} value={autoJournalTitle} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalTitle(event.target.value)} placeholder="给这一页取个名字" />
+                  <input id="auto-journal-page-title" maxLength={22} value={autoJournalTitle} disabled={isGeneratingAutoJournal} onChange={(event) => { setAutoJournalCandidates([]); setAutoJournalTitle(event.target.value); }} placeholder="给这一页取个名字" />
                 </label>
 
                 <label className="auto-context-field" htmlFor="auto-journal-context">
                   <span>这组照片讲什么 <small>可选，能让文案更准确</small></span>
-                  <textarea id="auto-journal-context" maxLength={160} rows={3} value={autoJournalContext} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalContext(event.target.value)} placeholder="例如：周末在海边散步，傍晚喝了咖啡。留空时只写氛围，不猜照片内容。" />
+                  <textarea id="auto-journal-context" maxLength={160} rows={3} value={autoJournalContext} disabled={isGeneratingAutoJournal} onChange={(event) => { setAutoJournalCandidates([]); setAutoJournalContext(event.target.value); }} placeholder="例如：周末在海边散步，傍晚喝了咖啡。留空时只写氛围，不猜照片内容。" />
                 </label>
 
                 <div className="auto-smart-options" aria-label="智能生成选项">
                   <label>
-                    <input type="checkbox" checked={autoJournalGenerateCopy} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalGenerateCopy(event.target.checked)} />
+                    <input type="checkbox" checked={autoJournalGenerateCopy} disabled={isGeneratingAutoJournal} onChange={(event) => { setAutoJournalCandidates([]); setAutoJournalGenerateCopy(event.target.checked); }} />
                     <span><b>生成逐图文案</b><small>结合视觉理解，为每张照片写对应内容并串成整页叙事</small></span>
                   </label>
                   <label>
-                    <input type="checkbox" checked={autoJournalAllowSticker} disabled={isGeneratingAutoJournal} onChange={(event) => setAutoJournalAllowSticker(event.target.checked)} />
+                    <input type="checkbox" checked={autoJournalAllowSticker} disabled={isGeneratingAutoJournal} onChange={(event) => { setAutoJournalCandidates([]); setAutoJournalAllowSticker(event.target.checked); }} />
                     <span><b>自动制作照片贴纸</b><small>只挑适合的一张，本机抠图</small></span>
                   </label>
                   <label className="auto-vision-option">
@@ -5719,23 +5895,21 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
 
                 {autoJournalCandidates.length > 0 && (
                   <div className="auto-plan-choices" aria-label="选择版式方案">
-                    <div className="auto-journal-step"><span>03</span><div><b>挑一个版式</b><small>先看结构，不会立即替换当前页面</small></div></div>
+                    <div className="auto-journal-step"><span>03</span><div><b>挑一个版式</b><small>成片预览 · 双页方案会在当前页后插入续页</small></div></div>
                     <div className="auto-plan-grid">
                       {autoJournalCandidates.map((candidate) => (
                         <button type="button" key={candidate.id} className={selectedCandidateId === candidate.id ? "active" : ""} onClick={() => setSelectedCandidateId(candidate.id)} disabled={isGeneratingAutoJournal}>
                           <span className="plan-paper">
-                            <i className="plan-title-line" />
-                            {candidate.previewFrames.map((frame) => (
-                              <i key={frame.id} className={`plan-photo role-${frame.role}`} style={{ left: `${frame.left}%`, top: `${frame.top}%`, width: `${frame.width}%`, height: `${frame.height}%`, transform: `rotate(${frame.angle}deg)` }} />
-                            ))}
+                            <img src={candidate.sheets[0].preview} alt="" />
                           </span>
-                          <span><b>{candidate.name}{candidate.source === "ai" ? " · AI" : ""}</b><small>{candidate.note}</small></span>
+                          <span><b>{candidate.name}</b><small>{candidate.sheets.length} 页 · {candidate.note}</small></span>
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
 
+                {generationMessage && (autoJournalCandidates.length > 0 || generationMessage.startsWith("未能")) && <p role="status" className="journal-generation-message">{generationMessage}</p>}
                 <div className="auto-generate-summary">
                   <span>03</span>
                   <p><b>{isGeneratingAutoJournal ? "正在智能成页" : autoJournalCandidates.length ? "方案已准备好" : "先生成可选方案"}</b><small>{autoJournalStatus || (autoJournalCandidates.length ? "选中方案后再应用；原页面会自动保存为可恢复版本。" : "照片、文字、贴纸和胶带都会保持独立图层。")}</small></p>
@@ -5745,6 +5919,95 @@ export default function JournalStudio({ initialUser }: JournalStudioProps) {
                 </div>
               </div>
             </div>
+          </section>
+        </div>
+      )}
+
+      {isDesktopSettingsOpen && isDesktopApp && (
+        <div className="settings-dialog-backdrop" role="presentation">
+          <section className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="desktop-settings-title">
+            <header className="settings-dialog-heading">
+              <div>
+                <small>只需配置一次</small>
+                <h2 id="desktop-settings-title">AI 模型与本机数据</h2>
+                <p>Key 由 Windows 系统加密保存，不会写入手帐、备份或导出图片。</p>
+              </div>
+              <button type="button" className="dialog-close" onClick={() => setIsDesktopSettingsOpen(false)} aria-label="关闭设置">×</button>
+            </header>
+
+            {desktopModelSettings ? (
+              <div className="settings-dialog-content">
+                {!desktopModelSettings.encryptionAvailable && (
+                  <div className="settings-warning">当前 Windows 凭据加密不可用。为了安全，拾页不会明文保存 API Key。</div>
+                )}
+
+                <section className="model-setting-card">
+                  <div className="model-setting-title">
+                    <span>01</span>
+                    <div><b>识图模型</b><small>理解每张照片的主体、场景、细节与裁图焦点</small></div>
+                    <em className={desktopModelSettings.vision.hasKey ? "ready" : ""}>{desktopModelSettings.vision.hasKey ? "已保存 Key" : "未配置"}</em>
+                  </div>
+                  <label><span>服务地址</span><input value={desktopModelSettings.vision.endpoint} onChange={(event) => setDesktopModelSettings((current) => current ? ({ ...current, vision: { ...current.vision, endpoint: event.target.value } }) : current)} /></label>
+                  <label><span>模型名称</span><input value={desktopModelSettings.vision.model} onChange={(event) => setDesktopModelSettings((current) => current ? ({ ...current, vision: { ...current.vision, model: event.target.value } }) : current)} /></label>
+                  <label><span>API Key</span><input type="password" autoComplete="off" value={visionApiKeyDraft} placeholder={desktopModelSettings.vision.hasKey ? "已加密保存；留空则保持不变" : "请输入识图服务的 API Key"} onChange={(event) => setVisionApiKeyDraft(event.target.value)} /></label>
+                  <div className="model-setting-actions">
+                    <button type="button" disabled={Boolean(desktopSettingsBusy)} onClick={() => void testDesktopModel("vision")}>{desktopSettingsBusy === "vision" ? "正在测试…" : "测试识图连接"}</button>
+                    {desktopModelSettings.vision.hasKey && <button type="button" className="text-action" disabled={Boolean(desktopSettingsBusy)} onClick={() => void clearDesktopModelKey("vision")}>清除 Key</button>}
+                  </div>
+                </section>
+
+                <section className="model-setting-card">
+                  <div className="model-setting-title">
+                    <span>02</span>
+                    <div><b>文案与排版模型</b><small>把识图结果变成逐图文案、叙事顺序和版式方案</small></div>
+                    <em className={desktopModelSettings.planner.hasKey ? "ready" : ""}>{desktopModelSettings.planner.hasKey ? "已保存 Key" : "未配置"}</em>
+                  </div>
+                  <label><span>服务地址</span><input value={desktopModelSettings.planner.endpoint} onChange={(event) => setDesktopModelSettings((current) => current ? ({ ...current, planner: { ...current.planner, endpoint: event.target.value } }) : current)} /></label>
+                  <label><span>模型名称</span><input value={desktopModelSettings.planner.model} onChange={(event) => setDesktopModelSettings((current) => current ? ({ ...current, planner: { ...current.planner, model: event.target.value } }) : current)} /></label>
+                  <label><span>API Key</span><input type="password" autoComplete="off" value={plannerApiKeyDraft} placeholder={desktopModelSettings.planner.hasKey ? "已加密保存；留空则保持不变" : "请输入文案服务的 API Key"} onChange={(event) => setPlannerApiKeyDraft(event.target.value)} /></label>
+                  <div className="model-setting-actions">
+                    <button type="button" disabled={Boolean(desktopSettingsBusy)} onClick={() => void testDesktopModel("planner")}>{desktopSettingsBusy === "planner" ? "正在测试…" : "测试文案连接"}</button>
+                    {desktopModelSettings.planner.hasKey && <button type="button" className="text-action" disabled={Boolean(desktopSettingsBusy)} onClick={() => void clearDesktopModelKey("planner")}>清除 Key</button>}
+                  </div>
+                </section>
+
+                <div className={`settings-result ${desktopSettingsMessage ? "visible" : ""}`} role="status">{desktopSettingsMessage || "配置完成后，多图生成会自动使用这两项能力。"}</div>
+
+                <div className="desktop-data-card">
+                  <div>
+                    <b>本机数据</b>
+                    <small>手帐与配置保存在本机；API Key 不会进入备份。</small>
+                    {desktopSystemStatus && (
+                      <small>
+                        v{desktopSystemStatus.version} · 离线抠图模型{desktopSystemStatus.offlineCutoutModel.available ? `已内置（${formatBytes(desktopSystemStatus.offlineCutoutModel.bytes)}）` : "缺失"} · 自动备份 {desktopSystemStatus.automaticBackupCount} 份
+                      </small>
+                    )}
+                  </div>
+                  <div>
+                    <button type="button" onClick={() => void window.shiyueDesktop?.system.openDataDirectory()}>打开数据目录</button>
+                    <button type="button" onClick={() => void exportBackup()}>备份全部</button>
+                    <button type="button" onClick={() => void restoreDesktopBackup()}>恢复备份</button>
+                  </div>
+                </div>
+
+                <details className="journal-trash" onToggle={event => { if (event.currentTarget.open) void refreshTrash(); }}>
+                  <summary>回收站与恢复前快照</summary>
+                  {!trash.length && <p>暂无可恢复的内容</p>}
+                  {trash.map(item => <div key={item.id}>
+                    <span>{item.label} · {new Date(item.removed).toLocaleString()}</span>
+                    <button type="button" onClick={() => void replaceLibrary(() => window.shiyueDesktop!.storage.recover(item.id))}>
+                      {item.kind === "library" ? "恢复整个库" : "放回原处"}
+                    </button>
+                  </div>)}
+                </details>
+                <footer className="settings-dialog-footer">
+                  <button type="button" className="secondary" onClick={() => setIsDesktopSettingsOpen(false)}>稍后配置</button>
+                  <button type="button" className="primary" disabled={Boolean(desktopSettingsBusy) || !desktopModelSettings.encryptionAvailable} onClick={() => void saveDesktopSettings()}>{desktopSettingsBusy === "save" ? "正在保存…" : "安全保存配置"}</button>
+                </footer>
+              </div>
+            ) : (
+              <div className="settings-loading">正在读取本机模型配置…</div>
+            )}
           </section>
         </div>
       )}
